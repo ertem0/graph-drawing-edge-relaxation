@@ -34,13 +34,13 @@ def main(input_filepath, output_filepath):
         elif len(d['nets']) == 1:
             a = d['analyses']
             data = dict(zip(cols, [g_name, a['num_vertices'], a['num_edges'], a['is_directed'], d['tags']]))
-            df = df.append(data, ignore_index=True)
+            df.loc[len(df)] = data
         else:
             for net in d['nets']:
                 a = d['analyses'][net]
                 name = f'{g_name}/{net}'
                 data = dict(zip(cols, [name, a['num_vertices'], a['num_edges'], a['is_directed'], d['tags']]))
-                df = df.append(data, ignore_index=True)
+                df.loc[len(df)] = data
 
     logger.info('Filtering graphs to match restrictions...')
 
@@ -76,21 +76,27 @@ def main(input_filepath, output_filepath):
             ncross = num_crossings(g, prettyPos(g))
             if ncross == 0:                                                 # filter out graphs w 0 cross
                 continue
-        #gd.addGraph(g, name=name, type=tags)
-        bibtexts.append(json.loads(requests.get(f'https://networks.skewed.de/api/net/{n1}').text)['bibtex'])
+        gd.addGraph(g, name=name, type=",".join(tags))
+        bib_entry = json.loads(requests.get(f'https://networks.skewed.de/api/net/{n1}').text)['bibtex']
+        if isinstance(bib_entry, list):
+            bib_entry = "\n".join(bib_entry)
+        bibtexts.append(bib_entry)
         if (i+1) % 10 == 0:
             logger.info(f'Parsed: {i+1}/{n_graphs}')
 
-    #bibtexts = set(bibtexts)
-    print(bibtexts)
-
-    return 
+    unique_bibtexts = sorted(set(bibtexts))
 
     logger.info(f'graphs after second filtering: {len(gd)}')
 
     logger.info(f'Exporting dataset into: {output_filepath}')
     
     gd.export(output_filepath, 'skewed')
+
+    if unique_bibtexts:
+        bibtex_path = Path(output_filepath) / 'graph_ds-skewed' / 'sources_bibtex.json'
+        with open(bibtex_path, 'w') as f:
+            json.dump(unique_bibtexts, f, indent=2)
+        logger.info(f'Saved {len(unique_bibtexts)} bibtex references to {bibtex_path}')
 
     logger.info(f'Dataset generated! :)')
 

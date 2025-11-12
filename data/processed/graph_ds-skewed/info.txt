@@ -1,0 +1,12 @@
+
+        DATASET PROPERTIES
+        ------------------
+        Total number of graphs: 80
+        Total number of edges: 30620
+
+        Mean number of nodes: 172.225
+        Mean number of edges: 382.75
+        Mean number of added edges: 0.0
+
+        Generated with seed: 123
+        

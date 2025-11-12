@@ -105,10 +105,17 @@ class GraphDataset:
 
         new_edges = int(np.sum(np.array(labels)))
 
-        self.df_graphs = self.df_graphs.append({"id": self.last_id, "nodes":nodes, "edges":edges, "new_edges":new_edges, **kwargs},ignore_index=True)
+        graph_row = {"id": self.last_id, "nodes": nodes, "edges": edges, "new_edges": new_edges, **kwargs}
+        self.df_graphs.loc[len(self.df_graphs)] = graph_row
 
-        for idx, (u, v) in enumerate(list(G.edges)):
-            self.df_edges = self.df_edges.append({"graph_id": self.last_id, "u":u, "v":v, "label":labels[idx]},ignore_index=True)
+        edge_rows = [
+            {"graph_id": self.last_id, "u": u, "v": v, "label": labels[idx]}
+            for idx, (u, v) in enumerate(list(G.edges))
+        ]
+        if edge_rows:
+            self.df_edges = pd.concat([self.df_edges, pd.DataFrame(edge_rows)], ignore_index=True)
+        else:
+            self.df_edges = pd.concat([self.df_edges, pd.DataFrame(columns=self.df_edges.columns)], ignore_index=True)
 
         self.last_id += 1
 
@@ -149,7 +156,7 @@ class GraphDataset:
             Path to save the files
         """
         dst = f"{path}/graph_ds-{name}"
-        os.mkdir(dst)
+        os.makedirs(dst, exist_ok=True)
         self.df_graphs.to_csv(f"{dst}/graphs.csv")
         self.df_edges.to_csv(f"{dst}/edges.csv")
 

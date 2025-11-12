@@ -1,12 +1,11 @@
-Metadata-Version: 2.1
+Metadata-Version: 2.4
 Name: src
 Version: 0.1.0
 Summary: A method for obtaining bgraph drawings with less crossings applying weights to edges.
-Home-page: UNKNOWN
 Author: Raúl Higueras Serrano
 License: BSD-3
-Platform: UNKNOWN
 License-File: LICENSE
-
-UNKNOWN
-
+Dynamic: author
+Dynamic: license
+Dynamic: license-file
+Dynamic: summary

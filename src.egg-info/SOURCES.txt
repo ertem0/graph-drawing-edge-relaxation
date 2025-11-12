@@ -14,10 +14,5 @@ src/data/make_dataset.py
 src/experiments/__init__.py
 src/experiments/run_experiment.py
 src/experiments/run_experiment_serial.py
-src/features/__init__.py
-src/features/build_features.py
-src/models/__init__.py
-src/models/predict_model.py
-src/models/train_model.py
 src/visualization/__init__.py
 src/visualization/visualize.py
