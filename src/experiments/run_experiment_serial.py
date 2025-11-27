@@ -20,13 +20,62 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-def getLayout(g, k_r, k_w, max_it, patience):
+def _edge_key(edge):
+    u, v = edge
+    return (u, v) if u <= v else (v, u)
+
+
+def _debug(enabled: bool, *args, **kwargs):
+    if enabled:
+        print(*args, **kwargs)
+
+
+def _compute_edge_betweenness(g, method: str):
+    method = (method or "edge").lower()
+
+    if method == "edge":
+        return nx.edge_betweenness_centrality(g)
+    if method == "current_flow":
+        if not nx.is_connected(g):
+            raise ValueError(
+                "Current-flow betweenness requires connected graphs. "
+                "The provided graph has multiple components."
+            )
+        return nx.edge_current_flow_betweenness_centrality(
+            g,
+            weight=None,
+            solver="cg",
+            dtype=float,
+        )
+
+    raise ValueError(
+        f"Unknown betweenness method '{method}'. Expected 'edge' or 'current_flow'."
+    )
+
+
+def getLayout(g, k_r, k_w, max_it, patience, betweenness, debug=False):
+    mode = (betweenness or "edge").lower()
+    _debug(
+        debug,
+        f"[layout] start nodes={len(g.nodes)} edges={len(g.edges)} "
+        f"k_r={k_r} k_w={k_w}",
+    )
     init_pos = prettyPos(g)
     init_cross = num_crossings(g, init_pos)
+    _debug(debug, f"[layout] initial crossings={init_cross}")
 
-    scale = {e: 1 for e in g.edges}
-    weight = {e: 1 for e in g.edges}
-    eb = nx.edge_betweenness_centrality(g)
+    if mode == "original":
+        _debug(debug, "[layout] running original (no relaxation) layout")
+        pos = nx.spring_layout(g, pos=init_pos.copy())
+        final_cross = num_crossings(g, pos)
+        _debug(debug, f"[layout] final crossings={final_cross}")
+        return init_cross, final_cross, 0, {n: c.copy() for n, c in pos.items()}
+
+    scale = {_edge_key(e): 1.0 for e in g.edges}
+    weight = {_edge_key(e): 1.0 for e in g.edges}
+    eb_raw = _compute_edge_betweenness(g, mode)
+    eb = {_edge_key(edge): val for edge, val in eb_raw.items()}
+    _debug(debug, f"[layout] betweenness method={mode}")
 
     best_cross = np.inf
     best_cross_it = -1
@@ -34,11 +83,17 @@ def getLayout(g, k_r, k_w, max_it, patience):
     best_pos = {node: coords.copy() for node, coords in init_pos.items()}
 
     for it in range(max_it):
-        values = {e: weight[e] * eb[e] for e in g.edges}
+        values = {e: weight[_edge_key(e)] * eb[_edge_key(e)] for e in g.edges}
         amax = max(values.items(), key=lambda x: x[1])[0]
-        scale[amax] *= k_r
-        weight[amax] *= k_w
-        nx.set_edge_attributes(g, scale, name='relax')
+        edge_key = _edge_key(amax)
+        scale[edge_key] *= k_r
+        weight[edge_key] *= k_w
+        g.edges[amax]['relax'] = scale[edge_key]
+        _debug(
+            debug,
+            f"[layout] it={it} edge={amax} relax={scale[edge_key]:.4f} "
+            f"weight={weight[edge_key]:.4f}",
+        )
 
         pos = nx.spring_layout(g, pos=last_pos.copy(), weight='relax')
         
@@ -47,8 +102,10 @@ def getLayout(g, k_r, k_w, max_it, patience):
             best_cross = ncross
             best_cross_it = it
             best_pos = {node: coords.copy() for node, coords in pos.items()}
+            _debug(debug, f"[layout] new best crossings={best_cross} at it={it}")
 
         if best_cross_it + patience < it:
+            _debug(debug, f"[layout] stopping early at it={it}")
             break
 
         last_pos = pos
@@ -87,7 +144,13 @@ def save_graph_png(graph_id, graph, pos, output_dir, k_r, k_w):
 @click.command()
 @click.argument('experiment_num')
 @click.argument('output_filepath', type=click.Path())
-def main(experiment_num, output_filepath):
+@click.option(
+    '--graph-id',
+    type=int,
+    default=None,
+    help='If provided, only run the specified graph id.',
+)
+def main(experiment_num, output_filepath, graph_id):
     """ Runs experiment using params{experiment_number}.json
         and saves the results in /data/experiment_results.
     """
@@ -107,7 +170,13 @@ def main(experiment_num, output_filepath):
     logger.info(f'Starting experiment with: {params}')
 
     ds = GraphDataset.fromFile(params['dataset_src']) # Dataset  
-    idxs = np.argsort(ds.df_graphs['edges'])[::-1]
+    if graph_id is not None:
+        if graph_id not in ds.df_graphs.index:
+            logger.error(f"Graph id {graph_id} not found in dataset.")
+            return
+        idxs = np.array([graph_id])
+    else:
+        idxs = np.argsort(ds.df_graphs['edges'])[::-1]
 
     col_names = ["graph_id", "k_relax", "k_weight", "patience", "max_it", "init_cross", "final_cross", "n_it"]
     res = pd.DataFrame(columns=col_names)
@@ -116,15 +185,40 @@ def main(experiment_num, output_filepath):
     logger.info(f'Saving relaxed graph renderings to {plot_dir}')
     autosave_path = Path(output_filepath) / 'autosave.csv'
 
-    hyperparams = itertools.product(params['k_relax'], params['k_weight'])
+    betweenness_method = params.get('betweenness', 'edge')
+    k_relax_values = params['k_relax']
+    k_weight_values = params['k_weight']
+    if betweenness_method.lower() == 'original':
+        k_relax_values = k_relax_values[:1]
+        k_weight_values = k_weight_values[:1]
 
-    for k_r, k_w in list(hyperparams):
+    hyperparams = list(itertools.product(k_relax_values, k_weight_values))
+    debug_enabled = params.get('debug', False)
+    total_tasks = len(hyperparams) * len(idxs)
+    if total_tasks == 0:
+        logger.warning("No parameter combinations to evaluate.")
+        return
+    task_idx = 0
+
+    for k_r, k_w in hyperparams:
         logger.info(f'Testing: {(k_r, k_w)}')
         for idx in idxs:
+            task_idx += 1
+            remaining = total_tasks - task_idx
+            print(
+                f"[MainProcess] Starting graph {idx} "
+                f"(task {task_idx}/{total_tasks}, remaining {remaining})"
+            )
             g = ds.getGraph(idx).copy()
 
             init_cross, best_cross, best_cross_it, best_pos = getLayout(
-                g, k_r, k_w, params['max_it'], params['patience']
+                g,
+                k_r,
+                k_w,
+                params['max_it'],
+                params['patience'],
+                betweenness_method,
+                debug_enabled,
             )
             save_graph_png(idx, g, best_pos, plot_dir, k_r, k_w)
 

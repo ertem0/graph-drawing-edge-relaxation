@@ -35,11 +35,21 @@ data: requirements
 #    read EXPNUM; \
 # 	$(PYTHON_INTERPRETER) src/experiments/run_experiment.py $$EXPNUM data/experiment_results
 
-experiment: requirements
+experiment: #requirements
 ifndef expnum
 	@echo "ERROR: You need to define an expnum (make experiment expnum=1)"
 else
-	$(PYTHON_INTERPRETER) src/experiments/run_experiment.py $(expnum) data/experiment_results
+	caffeinate -i $(PYTHON_INTERPRETER) src/experiments/run_experiment.py $(expnum) data/experiment_results $(if $(graph),--graph-id $(graph),)
+endif
+
+## Compare experiment result CSVs (ex: make compare expnums="1 2" args="--metric final_cross")
+compare:
+ifndef expnums
+	@echo "ERROR: You need to define expnums (e.g. make compare expnums=\"1 2\")"
+else
+	$(PYTHON_INTERPRETER) -m src.experiments.compare_results \
+		$(foreach n,$(expnums),data/experiment_results/exp$(n)_res.csv) \
+		$(args)
 endif
 
 ## Delete all compiled Python files

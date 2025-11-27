@@ -2,6 +2,7 @@ LICENSE
 README.md
 setup.py
 src/__init__.py
+src/compat.py
 src/graph_dataset.py
 src/graph_parser.py
 src/graph_utils.py
@@ -12,6 +13,8 @@ src.egg-info/top_level.txt
 src/data/__init__.py
 src/data/make_dataset.py
 src/experiments/__init__.py
+src/experiments/compare_results.py
+src/experiments/export_comparisons.py
 src/experiments/run_experiment.py
 src/experiments/run_experiment_serial.py
 src/visualization/__init__.py

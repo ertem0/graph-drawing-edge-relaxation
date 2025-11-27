@@ -1,1 +1,7 @@
 .venv/
+
+# Experiment outputs (CSV summaries, plots, comparisons, etc.)
+data/experiment_results/
+# Ad-hoc comparison artifacts
+comparison.txt
+data/experiment_results/exp2_plots/*
