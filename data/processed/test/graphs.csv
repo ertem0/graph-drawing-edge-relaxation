@@ -1,2 +1,8 @@
-,id,name,type,nodes,edges,new_edges
-0,0,adjnoun,"Informational,Language,Unweighted",4,5,0
+id,name,type,nodes,edges,new_edges
+0,0,adjnoun,"Informational,Language,Unweighted",8,7,0
+1,1,adjnoun,"Informational,Language,Unweighted",8,14,0
+2,2,adjnoun,"Informational,Language,Unweighted",8,14,0
+3,3,adjnoun,"Informational,Language,Unweighted",16,26,0
+4,4,adjnoun,"Informational,Language,Unweighted",18,37,0
+5,5,adjnoun,"Informational,Language,Unweighted",18,37,0
+

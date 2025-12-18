@@ -44,6 +44,21 @@ make experiment expnum=1
 
 The results can be found in `data/experiment_results` after the script finishes.
 
+## Make Commands
+
+The project ships with a self-documenting `Makefile`. Common targets:
+
+- `make requirements` – install Python dependencies into the active virtualenv.
+- `make data` – build the dataset from `data/raw` into `data/processed`.
+- `make experiment expnum=<N> [graph=<id>]` – run experiment `paramsN.json`; optionally restrict to a single `graph_id`.
+- `make compare expnums="N M" args="--metric final_cross"` – compare result CSVs using `src.experiments.compare_results` with extra CLI args.
+- `make clean` – remove Python bytecode caches.
+- `make lint` – run `flake8` on `src/`.
+- `make sync_data_to_s3` / `make sync_data_from_s3` – mirror the `data/` directory with the configured S3 bucket.
+- `make create_environment` – bootstrap a conda or virtualenv environment matching `PYTHON_INTERPRETER`.
+- `make test_environment` – sanity-check the Python toolchain before running experiments.
+- `make help` – list every documented target with descriptions.
+
 ---
 
 <p><small>Project based on the <a target="_blank" href="https://drivendata.github.io/cookiecutter-data-science/">cookiecutter data science project template</a>. #cookiecutterdatascience</small></p>

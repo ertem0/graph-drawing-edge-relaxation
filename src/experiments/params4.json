@@ -4,8 +4,7 @@
     "k_weight": [0.0, 0.05, 0.1, 0.5, 0.9],
     "patience": 20,
     "max_it": 100,
-    "layout_algorithm": "forceatlas2",
+    "layout_sequence": ["spectral","force_atlas2"],
     "betweenness": "original",
-    "debug": false,
-    "save_each": 20
+    "debug": true
 }

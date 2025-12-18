@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Graph Maker</title>
+  <style>
+    :root {
+      --bg: #eef2f6;
+      --panel: #ffffff;
+      --muted: #8b98a7;
+      --stroke: #d8e2ec;
+      --accent: #0f766e;
+      --accent-strong: #0b605a;
+      --shadow: 0 12px 32px rgba(17, 24, 39, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: "SF Pro Display", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at 10% 20%, rgba(15, 118, 110, 0.08), transparent 30%),
+                  radial-gradient(circle at 90% 10%, rgba(14, 116, 144, 0.08), transparent 25%),
+                  radial-gradient(circle at 50% 90%, rgba(12, 74, 110, 0.06), transparent 30%),
+                  var(--bg);
+      color: #0f172a;
+    }
+
+    .page {
+      max-width: 1200px;
+      margin: 32px auto 48px;
+      padding: 0 20px;
+    }
+
+    header {
+      margin-bottom: 16px;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #0b1f33;
+    }
+
+    .lede {
+      margin: 0;
+      color: #1f2a3d;
+      font-size: 15px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--stroke);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      padding: 16px;
+    }
+
+    .canvas-shell {
+      position: relative;
+      overflow: hidden;
+    }
+
+    canvas {
+      width: 100%;
+      height: 540px;
+      display: block;
+      background: linear-gradient(135deg, rgba(15, 118, 110, 0.05), rgba(14, 116, 144, 0.08));
+      border: 1px solid var(--stroke);
+      border-radius: 12px;
+      cursor: crosshair;
+    }
+
+    .hint {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      background: rgba(15, 118, 110, 0.08);
+      color: #0b605a;
+      padding: 6px 10px;
+      border-radius: 999px;
+    }
+
+    .toolbar .badge .dot {
+      width: 8px;
+      height: 8px;
+      background: var(--accent);
+      border-radius: 50%;
+    }
+
+    .toolbar .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      border: none;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      padding: 10px 14px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
+      box-shadow: 0 10px 22px rgba(12, 74, 110, 0.2);
+    }
+
+    button.secondary {
+      background: #e2e8f0;
+      color: #0f172a;
+      box-shadow: none;
+    }
+
+    button:active {
+      transform: translateY(1px);
+      box-shadow: 0 6px 16px rgba(12, 74, 110, 0.2);
+    }
+
+    .side-card {
+      display: grid;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--stroke);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+    }
+
+    .card h3 {
+      margin: 0 0 6px;
+    }
+
+    .card p {
+      margin: 0 0 10px;
+      color: #1f2a3d;
+      font-size: 14px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 160px;
+      resize: vertical;
+      border-radius: 10px;
+      border: 1px solid var(--stroke);
+      padding: 10px;
+      font-family: "SF Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .list {
+      display: grid;
+      gap: 6px;
+    }
+
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border: 1px solid var(--stroke);
+      border-radius: 10px;
+      background: #f8fafc;
+      font-size: 14px;
+    }
+
+    .pill {
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: rgba(15, 118, 110, 0.15);
+      color: #0b605a;
+      font-weight: 600;
+    }
+
+    @media (max-width: 980px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      canvas {
+        height: 420px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <h1>Graph Maker</h1>
+      <p class="lede">Click to add nodes, click two nodes to connect them, and export the edge list as (u, v) pairs.</p>
+    </header>
+
+    <div class="layout">
+      <section class="panel">
+        <div class="toolbar">
+          <span class="badge">
+            <span class="dot"></span>
+            <span id="selectionLabel">Selected node: none</span>
+          </span>
+          <div class="actions">
+            <button id="copyEdges">Copy edges</button>
+            <button class="secondary" id="resetGraph">Reset canvas</button>
+          </div>
+        </div>
+
+        <div class="canvas-shell">
+          <canvas id="graphCanvas"></canvas>
+        </div>
+        <p class="hint">
+          Click empty space to add a node. Click a node then another to create an edge. Drag nodes to reposition.
+        </p>
+      </section>
+
+      <section class="side-card">
+        <div class="card">
+          <h3>Edges as (u, v)</h3>
+          <p class="muted">Undirected edges are listed once; duplicates are ignored.</p>
+          <textarea id="edgesOutput" readonly placeholder="Edges will appear here, e.g. (1, 2)"></textarea>
+          <div style="margin-top: 8px; display: flex; gap: 10px;">
+            <button id="downloadEdges" class="secondary">Download .txt</button>
+            <button id="removeLast" class="secondary">Undo last edge</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Nodes</h3>
+          <p class="muted">Nodes are numbered in the order you add them.</p>
+          <div id="nodeList" class="list"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("graphCanvas");
+    const ctx = canvas.getContext("2d");
+    const selectionLabel = document.getElementById("selectionLabel");
+    const edgesOutput = document.getElementById("edgesOutput");
+    const nodeList = document.getElementById("nodeList");
+    const copyEdgesBtn = document.getElementById("copyEdges");
+    const resetBtn = document.getElementById("resetGraph");
+    const downloadBtn = document.getElementById("downloadEdges");
+    const undoBtn = document.getElementById("removeLast");
+
+    const state = {
+      nodes: [],
+      edges: [], // {from, to} with from < to
+      selected: null,
+      dragging: null,
+      dragOffset: { x: 0, y: 0 },
+      dragged: false
+    };
+
+    const nodeRadius = 16;
+    let pixelRatio = window.devicePixelRatio || 1;
+
+    function resizeCanvas() {
+      const containerWidth = canvas.parentElement.clientWidth;
+      const desiredHeight = Math.max(420, window.innerHeight - 240);
+      canvas.style.width = `${containerWidth}px`;
+      canvas.style.height = `${desiredHeight}px`;
+      pixelRatio = window.devicePixelRatio || 1;
+      canvas.width = Math.round(containerWidth * pixelRatio);
+      canvas.height = Math.round(desiredHeight * pixelRatio);
+      ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      draw();
+    }
+
+    function clearCanvas() {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+      ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    }
+
+    function draw() {
+      clearCanvas();
+
+      // Edges
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#0b4652";
+      state.edges.forEach((edge) => {
+        const a = state.nodes.find((n) => n.id === edge.from);
+        const b = state.nodes.find((n) => n.id === edge.to);
+        if (!a || !b) return;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      });
+
+      // Nodes
+      state.nodes.forEach((node) => {
+        const isSelected = state.selected === node.id;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, nodeRadius, 0, Math.PI * 2);
+        ctx.fillStyle = isSelected ? "rgba(15, 118, 110, 0.18)" : "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = isSelected ? "#0f766e" : "#0b1f33";
+        ctx.stroke();
+
+        ctx.fillStyle = "#0b1f33";
+        ctx.font = "600 13px 'SF Mono', 'Roboto Mono', ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(node.id, node.x, node.y);
+      });
+    }
+
+    function getPointerPosition(evt) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: evt.clientX - rect.left,
+        y: evt.clientY - rect.top
+      };
+    }
+
+    function findNodeAt(point) {
+      return state.nodes.find((node) => {
+        const dx = node.x - point.x;
+        const dy = node.y - point.y;
+        return Math.sqrt(dx * dx + dy * dy) <= nodeRadius + 2;
+      });
+    }
+
+    function addNode(point) {
+      const nextId = state.nodes.length + 1;
+      state.nodes.push({ id: nextId, x: point.x, y: point.y });
+      state.selected = null;
+      updateUI();
+    }
+
+    function setSelected(nodeId) {
+      state.selected = nodeId;
+      selectionLabel.textContent = nodeId ? `Selected node: ${nodeId}` : "Selected node: none";
+      draw();
+    }
+
+    function addEdge(fromId, toId) {
+      const [a, b] = fromId < toId ? [fromId, toId] : [toId, fromId];
+      const exists = state.edges.some((edge) => edge.from === a && edge.to === b);
+      if (exists) {
+        setSelected(null);
+        return;
+      }
+      state.edges.push({ from: a, to: b });
+      setSelected(null);
+      updateUI();
+    }
+
+    function updateEdgesOutput() {
+      const sorted = [...state.edges].sort((a, b) => {
+        if (a.from !== b.from) return a.from - b.from;
+        return a.to - b.to;
+      });
+      edgesOutput.value = sorted.map((edge) => `(${edge.from}, ${edge.to})`).join("\n");
+    }
+
+    function updateNodeList() {
+      nodeList.innerHTML = "";
+      state.nodes.forEach((node) => {
+        const row = document.createElement("div");
+        row.className = "list-item";
+        row.innerHTML = `<span>Node ${node.id}</span><span class="pill">${Math.round(node.x)}, ${Math.round(node.y)}</span>`;
+        nodeList.appendChild(row);
+      });
+    }
+
+    function resetGraph() {
+      state.nodes = [];
+      state.edges = [];
+      state.selected = null;
+      updateUI();
+    }
+
+    function downloadEdges() {
+      const blob = new Blob([edgesOutput.value || ""], { type: "text/plain" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "edges.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function copyEdges() {
+      if (!navigator.clipboard) {
+        return;
+      }
+      await navigator.clipboard.writeText(edgesOutput.value || "");
+      copyEdgesBtn.textContent = "Copied!";
+      setTimeout(() => (copyEdgesBtn.textContent = "Copy edges"), 1200);
+    }
+
+    function updateUI() {
+      selectionLabel.textContent = state.selected ? `Selected node: ${state.selected}` : "Selected node: none";
+      updateEdgesOutput();
+      updateNodeList();
+      draw();
+    }
+
+    function undoEdge() {
+      state.edges.pop();
+      updateUI();
+    }
+
+    canvas.addEventListener("click", (evt) => {
+      if (state.dragged) {
+        state.dragged = false;
+        return;
+      }
+      const point = getPointerPosition(evt);
+      const hit = findNodeAt(point);
+      if (!hit) {
+        addNode(point);
+        return;
+      }
+
+      if (!state.selected) {
+        setSelected(hit.id);
+      } else if (state.selected === hit.id) {
+        setSelected(null);
+      } else {
+        addEdge(state.selected, hit.id);
+      }
+    });
+
+    canvas.addEventListener("pointerdown", (evt) => {
+      const point = getPointerPosition(evt);
+      const hit = findNodeAt(point);
+      if (!hit) return;
+      state.dragging = hit;
+      state.dragOffset = { x: hit.x - point.x, y: hit.y - point.y };
+      state.dragged = false;
+      canvas.setPointerCapture(evt.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (evt) => {
+      if (!state.dragging) return;
+      const point = getPointerPosition(evt);
+      state.dragged = true;
+      state.dragging.x = point.x + state.dragOffset.x;
+      state.dragging.y = point.y + state.dragOffset.y;
+      draw();
+    });
+
+    canvas.addEventListener("pointerup", (evt) => {
+      if (!state.dragging) return;
+      canvas.releasePointerCapture(evt.pointerId);
+      state.dragging = null;
+    });
+
+    copyEdgesBtn.addEventListener("click", copyEdges);
+    resetBtn.addEventListener("click", resetGraph);
+    downloadBtn.addEventListener("click", downloadEdges);
+    undoBtn.addEventListener("click", undoEdge);
+
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("DOMContentLoaded", () => {
+      resizeCanvas();
+      updateUI();
+    });
+  </script>
+</body>
+</html>
