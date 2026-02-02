@@ -218,6 +218,30 @@ def _normalize_positions(pos: dict) -> dict:
     return {k: arr[i] for i, k in enumerate(keys)}
 
 
+def _add_mid_nodes(g: nx.Graph) -> nx.Graph:
+    """Insert a midpoint node per edge and tag new nodes for coloring."""
+    g2 = g.copy()
+    if g2.number_of_nodes() == 0:
+        return g2
+
+    nx.set_node_attributes(g2, False, "is_mid")
+    try:
+        next_id = max(g2.nodes) + 1
+    except TypeError:
+        next_id = 0
+
+    for u, v, attrs in list(g2.edges(data=True)):
+        g2.remove_edge(u, v)
+        mid_id = next_id
+        next_id += 1
+        g2.add_node(mid_id, is_mid=True, mid_of=(u, v))
+        edge_attrs = dict(attrs) if attrs else {}
+        g2.add_edge(u, mid_id, **edge_attrs)
+        g2.add_edge(mid_id, v, **edge_attrs)
+
+    return g2
+
+
 def getLayout(g, params: LayoutParams):
     mode = (params.betweenness or "edge").lower()
     debug = params.debug
@@ -419,6 +443,10 @@ def save_graph_pngs(
         fig, axes = plt.subplots(1, n_states, figsize=(6 * n_states, 3 * n_states))
         if n_states == 1:
             axes = np.asarray([axes])
+        nodes = list(graph.nodes())
+        node_colors = [
+            "#d62728" if graph.nodes[n].get("is_mid") else "#1f77b4" for n in nodes
+        ]
         for idx, (stage_suffix, pos, crossing, label, edge_len) in enumerate(states):
             ax = axes[idx]
             ax.set_axis_off()
@@ -427,11 +455,12 @@ def save_graph_pngs(
             nx.draw_networkx(
                 graph,
                 pos=pos,
+                nodelist=nodes,
                 with_labels=False,
                 node_size=20,
+                node_color=node_colors,
                 width=0.5,
                 edge_color=edge_colors,
-                node_color="#1f77b4",
                 ax=ax,
             )
             ax.set_xlim(-margin, 1 + margin)
@@ -655,7 +684,7 @@ def main(experiment_num, output_filepath, graph_id, use_relaxation):
         logger.error(e)
         return
 
-    gs = [(idx, ds.getGraph(idx)) for idx in idxs]
+    gs = [(idx, _add_mid_nodes(ds.getGraph(idx))) for idx in idxs]
     num_graphs = len(gs)
     if num_graphs == 0:
         logger.warning("Dataset contains no graphs. Nothing to process.")
