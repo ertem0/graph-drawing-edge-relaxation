@@ -283,6 +283,7 @@ def getLayout(g, params: LayoutParams):
         values = {e: weight[_edge_key(e)] * eb[_edge_key(e)] for e in g.edges}
         amax = max(values.items(), key=lambda x: x[1])[0]
         edge_key = _edge_key(amax)
+        prev_scale = scale[edge_key]
         scale[edge_key] *= params.k_relax
         weight[edge_key] *= params.k_weight
         g.edges[amax]["relax"] = scale[edge_key]
@@ -305,12 +306,15 @@ def getLayout(g, params: LayoutParams):
             best_scale = scale.copy()
             _debug(debug, f"[layout] new best crossings={best_cross} at it={it}")
             _log_position_stats("best_pos_candidate", pos_norm, debug)
+            last_pos = pos
+        else:
+            # Undo this relaxation if it didn't improve the best crossings.
+            scale[edge_key] = prev_scale
+            g.edges[amax]["relax"] = prev_scale
 
         if best_cross_it + params.patience < it:
             _debug(debug, f"[layout] stopping early at it={it}")
             break
-
-        last_pos = pos
 
     # Apply Lloyd once after relaxation loop to smooth positions
     relax_pos = _normalize_positions(best_pos)
