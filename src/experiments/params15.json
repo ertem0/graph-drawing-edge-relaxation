@@ -1,7 +1,7 @@
 {
     "dataset_src": "data/processed/test",
-    "k_relax": [0.025,0.8],
-    "k_weight": [0.0, 0.5, 0.9],
+    "k_relax": [0.025],
+    "k_weight": [0.0, 0.9],
     "patience": 20,
     "max_it": 100,
     "layout_sequence": ["spectral","force_atlas2"],
@@ -9,5 +9,8 @@
     "betweenness": "current_flow",
     "debug": false,
     "apply_lloyd": false,
-    "lloyd_iters": 10
+    "lloyd_iters": 10,
+    "animation": true,
+    "animation_fps": 1,
+    "animation_every": 1
 }

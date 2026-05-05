@@ -21,6 +21,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import animation
 from matplotlib import cm, colors
 from lloyd import Field
 
@@ -41,7 +42,16 @@ class LayoutParams:
     apply_lloyd: bool
     lloyd_iters: int
     use_relaxation: bool = True
+    use_mid_nodes: bool = True
+    clamp_outliers: bool = True
+    use_multilevel: bool = False
+    multilevel_local_iters: int = 100
+    linlog: bool = False
+    seed: int = 42
     debug: bool = False
+    animate: bool = False
+    animation_fps: int = 10
+    animation_every: int = 1
 
 
 @dataclass(frozen=True)
@@ -146,14 +156,14 @@ def lloyd_relax_layout(G, pos, n_iters=1):
     return new_pos
 
 
-def _compute_layout_sequence(g, layout_sequence, base_pos=None, weight_attr=None):
+def _compute_layout_sequence(g, layout_sequence, base_pos=None, weight_attr=None, linlog=False, seed=None):
     def _spring(pos):
         kwargs = {}
         if pos is not None:
             kwargs["pos"] = pos
         if weight_attr is not None:
             kwargs["weight"] = weight_attr
-        return nx.spring_layout(g, **kwargs)
+        return nx.spring_layout(g, seed=seed, **kwargs)
 
     def _spectral(_pos):
         kwargs = {}
@@ -167,7 +177,7 @@ def _compute_layout_sequence(g, layout_sequence, base_pos=None, weight_attr=None
             fa_kwargs["pos"] = _jitter_positions(pos)
         if weight_attr is not None:
             fa_kwargs["weight"] = weight_attr
-        fa_pos = nx.forceatlas2_layout(g, **fa_kwargs)
+        fa_pos = nx.forceatlas2_layout(g, **fa_kwargs, linlog=linlog, seed=seed)
         return {
             node: np.asarray(coords, dtype=float) for node, coords in fa_pos.items()
         }
@@ -175,7 +185,7 @@ def _compute_layout_sequence(g, layout_sequence, base_pos=None, weight_attr=None
     def _lloyd(pos):
         # Ignore weights for Lloyd relaxation; seed with spring if no prior pos.
         if pos is None:
-            pos = nx.spring_layout(g)
+            pos = nx.spring_layout(g, seed=seed)
         return lloyd_relax_layout(g, pos)
 
     layout_methods = {
@@ -202,10 +212,118 @@ def _compute_layout_sequence(g, layout_sequence, base_pos=None, weight_attr=None
     return pos
 
 
-def _normalize_positions(pos: dict) -> dict:
+def _detect_communities(g):
+    if g.number_of_nodes() == 0:
+        return []
+    try:
+        from networkx.algorithms.community import greedy_modularity_communities
+        return [frozenset(c) for c in greedy_modularity_communities(g)]
+    except Exception:
+        return [frozenset(c) for c in nx.connected_components(g)]
+
+
+def _coarsen_graph(g, communities):
+    node_to_comm = {node: i for i, comm in enumerate(communities) for node in comm}
+    cg = nx.Graph()
+    for i, comm in enumerate(communities):
+        cg.add_node(i, size=len(comm))
+    for u, v in g.edges():
+        cu, cv = node_to_comm[u], node_to_comm[v]
+        if cu != cv:
+            if cg.has_edge(cu, cv):
+                cg[cu][cv]["weight"] += 1
+            else:
+                cg.add_edge(cu, cv, weight=1)
+    return cg, node_to_comm
+
+
+def _multilevel_layout(g, layout_sequence, local_iters=100, linlog=False, seed=None):
+    communities = _detect_communities(g)
+    if len(communities) <= 1:
+        return _compute_layout_sequence(g, layout_sequence, linlog=linlog, seed=seed)
+
+    cg, _ = _coarsen_graph(g, communities)
+    node_mass = {i: cg.nodes[i]["size"] for i in cg.nodes()}
+    coarse_pos_raw = nx.forceatlas2_layout(cg, node_mass=node_mass, linlog=linlog, seed=seed)
+    coarse_pos = {n: np.asarray(c, dtype=float) for n, c in coarse_pos_raw.items()} if coarse_pos_raw else None
+    if not coarse_pos:
+        return _compute_layout_sequence(g, layout_sequence, linlog=linlog, seed=seed)
+
+    # Normalise coarse positions to [0, 1]
+    coarse_arr = np.array([coarse_pos[i] for i in range(len(communities))], dtype=float)
+    c_min = coarse_arr.min(axis=0)
+    c_scale = (coarse_arr.max(axis=0) - c_min).max()
+    if c_scale > 0:
+        coarse_arr = (coarse_arr - c_min) / c_scale
+    coarse_pos_norm = {i: coarse_arr[i] for i in range(len(communities))}
+
+    cluster_radius = 0.4 / max(1, len(communities) ** 0.5)
+
+    pos = {}
+    for i, community in enumerate(communities):
+        centroid = coarse_pos_norm[i]
+        comm_list = list(community)
+
+        for node in comm_list:
+            g.nodes[node]["community"] = i
+
+        if len(comm_list) == 1:
+            pos[comm_list[0]] = centroid.copy()
+            continue
+
+        subgraph = g.subgraph(community).copy()
+        init_pos = _jitter_positions(
+            {n: np.asarray(centroid, dtype=float) for n in comm_list}, scale=1e-3
+        )
+        fa_raw = nx.forceatlas2_layout(subgraph, pos=init_pos, max_iter=local_iters, gravity=5.0, linlog=linlog, seed=seed)
+
+        local_nodes = list(fa_raw.keys())
+        local_coords = np.array([np.asarray(fa_raw[n], dtype=float) for n in local_nodes])
+        local_coords -= local_coords.mean(axis=0)
+        local_max = np.abs(local_coords).max()
+        if local_max > 0:
+            local_coords = local_coords / local_max * cluster_radius
+
+        for j, node in enumerate(local_nodes):
+            pos[node] = centroid + local_coords[j]
+
+    return pos
+
+
+def _clamp_outlier_positions(pos: dict, percentile: float = 95) -> dict:
+    if not pos or len(pos) < 2:
+        return pos
+    keys = list(pos.keys())
+    arr = np.asarray([pos[k] for k in keys], dtype=float)
+    centroid = arr.mean(axis=0)
+    dists = np.linalg.norm(arr - centroid, axis=1)
+    threshold = np.percentile(dists, percentile)
+
+    before = (arr[:, 0].min(), arr[:, 0].max(), arr[:, 1].min(), arr[:, 1].max(), dists.max())
+
+    outlier_mask = dists > threshold
+    if outlier_mask.any():
+        scale = threshold / dists[outlier_mask]
+        arr[outlier_mask] = centroid + (arr[outlier_mask] - centroid) * scale[:, np.newaxis]
+
+    after_dists = np.linalg.norm(arr - centroid, axis=1)
+    after = (arr[:, 0].min(), arr[:, 0].max(), arr[:, 1].min(), arr[:, 1].max(), after_dists.max())
+    n_clamped = int(outlier_mask.sum())
+    print(
+        f"[clamp p{int(percentile)}] "
+        f"before x=[{before[0]:.4f},{before[1]:.4f}] y=[{before[2]:.4f},{before[3]:.4f}] max_dist={before[4]:.4f} | "
+        f"after  x=[{after[0]:.4f},{after[1]:.4f}] y=[{after[2]:.4f},{after[3]:.4f}] max_dist={after[4]:.4f} "
+        f"clamped={n_clamped}/{len(keys)}"
+    )
+    return {k: arr[i] for i, k in enumerate(keys)}
+
+
+def _normalize_positions(pos: "dict | None", clamp: bool = False) -> dict:
     """Normalize positions into [0,1] square based on bounding box."""
     if not pos:
-        return pos
+        return {}
+    if clamp:
+        pos = _clamp_outlier_positions(pos)
     keys = list(pos.keys())
     arr = np.asarray([pos[k] for k in keys], dtype=float)
     mins = np.nanmin(arr, axis=0)
@@ -218,11 +336,42 @@ def _normalize_positions(pos: dict) -> dict:
     return {k: arr[i] for i, k in enumerate(keys)}
 
 
-def _add_mid_nodes(g: nx.Graph) -> nx.Graph:
+def _append_animation_frame(
+    frames,
+    *,
+    label: str,
+    it: int,
+    pos: dict,
+    crossings: int,
+    chosen_edge,
+    graph: nx.Graph,
+    edge_list,
+) -> None:
+    if frames is None:
+        return
+    relax_vals = [graph.edges[e].get("relax", 1.0) for e in edge_list]
+    frames.append(
+        {
+            "label": label,
+            "it": it,
+            "pos": {n: np.asarray(c, dtype=float).copy() for n, c in pos.items()},
+            "crossings": crossings,
+            "chosen_edge": chosen_edge,
+            "relax_vals": relax_vals,
+            "edge_list": list(edge_list),
+        }
+    )
+
+
+def _add_mid_nodes(g: nx.Graph, pos=None):
     """Insert a midpoint node per edge and tag new nodes for coloring."""
     g2 = g.copy()
     if g2.number_of_nodes() == 0:
-        return g2
+        return g2, pos
+
+    pos2 = None
+    if pos is not None:
+        pos2 = {n: np.asarray(c, dtype=float).copy() for n, c in pos.items()}
 
     nx.set_node_attributes(g2, False, "is_mid")
     try:
@@ -238,24 +387,104 @@ def _add_mid_nodes(g: nx.Graph) -> nx.Graph:
         edge_attrs = dict(attrs) if attrs else {}
         g2.add_edge(u, mid_id, **edge_attrs)
         g2.add_edge(mid_id, v, **edge_attrs)
+        if pos2 is not None:
+            if u in pos2 and v in pos2:
+                pos2[mid_id] = (pos2[u] + pos2[v]) / 2.0
+            elif u in pos2:
+                pos2[mid_id] = pos2[u].copy()
+            elif v in pos2:
+                pos2[mid_id] = pos2[v].copy()
+            else:
+                pos2[mid_id] = np.zeros(2, dtype=float)
+
+    return g2, pos2
+
+
+def _collapse_mid_nodes(g: nx.Graph) -> nx.Graph:
+    """Remove midpoint nodes and reconnect their original endpoints."""
+    g2 = g.copy()
+    mid_nodes = [n for n, data in g2.nodes(data=True) if data.get("is_mid")]
+    for mid in mid_nodes:
+        neighbors = list(g2.neighbors(mid))
+        if len(neighbors) == 2:
+            u, v = neighbors
+            relax_vals = []
+            if g2.has_edge(mid, u):
+                relax_val = g2.edges[mid, u].get("relax")
+                if relax_val is not None:
+                    relax_vals.append(relax_val)
+            if g2.has_edge(mid, v):
+                relax_val = g2.edges[mid, v].get("relax")
+                if relax_val is not None:
+                    relax_vals.append(relax_val)
+            edge_attrs = {}
+            if relax_vals:
+                edge_attrs["relax"] = max(relax_vals)
+
+            if g2.has_edge(u, v):
+                if "relax" in edge_attrs:
+                    prev = g2.edges[u, v].get("relax")
+                    if prev is None or edge_attrs["relax"] > prev:
+                        g2.edges[u, v]["relax"] = edge_attrs["relax"]
+            else:
+                g2.add_edge(u, v, **edge_attrs)
+        g2.remove_node(mid)
 
     return g2
 
 
-def getLayout(g, params: LayoutParams):
-    mode = (params.betweenness or "edge").lower()
+def getLayout(g, params: LayoutParams, frames=None):
+    if params.betweenness is None:
+        mode = "original"
+    else:
+        mode = (params.betweenness or "edge").lower()
     debug = params.debug
     _debug(
         debug,
         f"[layout] start nodes={len(g.nodes)} edges={len(g.edges)} "
         f"k_r={params.k_relax} k_w={params.k_weight} relax={params.use_relaxation}",
     )
-    init_pos = _compute_layout_sequence(g, params.layout_sequence)
-    init_pos_norm = _normalize_positions(init_pos)
+    np.random.seed(params.seed)
+    g_original = g
+    if params.use_multilevel:
+        init_pos = _multilevel_layout(
+            g_original, params.layout_sequence, params.multilevel_local_iters, linlog=params.linlog, seed=params.seed
+        )
+    else:
+        init_pos = _compute_layout_sequence(g_original, params.layout_sequence, linlog=params.linlog, seed=params.seed)
+    init_pos_raw_norm = _normalize_positions(init_pos, clamp=params.clamp_outliers)
+    _append_animation_frame(
+        frames,
+        label="init_raw",
+        it=0,
+        pos=init_pos_raw_norm,
+        crossings=num_crossings(g_original, init_pos_raw_norm),
+        chosen_edge=None,
+        graph=g_original,
+        edge_list=list(g_original.edges()),
+    )
+    if params.use_mid_nodes:
+        g, init_pos_full = _add_mid_nodes(g_original, init_pos)
+    else:
+        g, init_pos_full = g_original, init_pos
+    edge_list = list(g.edges())
+    if init_pos_full is None:
+        init_pos_full = init_pos
+    init_pos_norm = _normalize_positions(init_pos_full, clamp=params.clamp_outliers)
     init_cross = num_crossings(g, init_pos_norm)
     init_edge_len = mean_edge_length(g, init_pos_norm)
     _log_position_stats("init_pos", init_pos_norm, debug)
     _debug(debug, f"[layout] initial crossings={init_cross}")
+    _append_animation_frame(
+        frames,
+        label="init",
+        it=0,
+        pos=init_pos_norm,
+        crossings=init_cross,
+        chosen_edge=None,
+        graph=g,
+        edge_list=edge_list,
+    )
 
     if not params.use_relaxation or mode == "original":
         _debug(debug, "[layout] running original (no relaxation) layout")
@@ -269,9 +498,41 @@ def getLayout(g, params: LayoutParams):
             final_pos_raw = lloyd_relax_layout(
                 g, init_pos_norm, n_iters=params.lloyd_iters
             )
-            final_pos = _normalize_positions(final_pos_raw)
+            final_pos = _normalize_positions(final_pos_raw, clamp=params.clamp_outliers)
             final_cross = num_crossings(g, final_pos)
             final_edge_len = mean_edge_length(g, final_pos)
+            _append_animation_frame(
+                frames,
+                label="lloyd",
+                it=1,
+                pos=final_pos,
+                crossings=final_cross,
+                chosen_edge=None,
+                graph=g,
+                edge_list=edge_list,
+            )
+        _append_animation_frame(
+            frames,
+            label="final",
+            it=1 if params.apply_lloyd else 0,
+            pos=final_pos,
+            crossings=final_cross,
+            chosen_edge=None,
+            graph=g,
+            edge_list=edge_list,
+        )
+        collapsed_graph = _collapse_mid_nodes(g)
+        collapsed_pos = {
+            n: final_pos[n] for n in collapsed_graph.nodes() if n in final_pos
+        }
+        if collapsed_pos:
+            final_cross = num_crossings(collapsed_graph, collapsed_pos)
+            final_edge_len = mean_edge_length(collapsed_graph, collapsed_pos)
+            if frames:
+                for idx in range(len(frames) - 1, -1, -1):
+                    if frames[idx].get("label") == "final":
+                        frames[idx]["crossings"] = final_cross
+                        break
         _log_position_stats("force_pos", final_pos, debug)
         _debug(debug, f"[layout] final crossings={final_cross}")
         return (
@@ -299,8 +560,8 @@ def getLayout(g, params: LayoutParams):
     # Seed best with the initial layout so we keep it if relaxation never improves crossings
     best_cross = init_cross
     best_cross_it = -1
-    last_pos = init_pos.copy()
-    best_pos = {node: coords.copy() for node, coords in init_pos.items()}
+    last_pos = init_pos_full.copy()
+    best_pos = {node: coords.copy() for node, coords in init_pos_full.items()}
     best_scale = scale.copy()
 
     for it in range(params.max_it):
@@ -318,11 +579,22 @@ def getLayout(g, params: LayoutParams):
         )
 
         pos = _compute_layout_sequence(
-            g, params.layout_relaxation_sequence, last_pos.copy(), weight_attr="relax"
+            g, params.layout_relaxation_sequence, last_pos.copy(), weight_attr="relax", linlog=params.linlog, seed=params.seed
         )
 
-        pos_norm = _normalize_positions(pos)
+        pos_norm = _normalize_positions(pos, clamp=params.clamp_outliers)
         ncross = num_crossings(g, pos_norm)
+        if frames is not None and (it % params.animation_every == 0):
+            _append_animation_frame(
+                frames,
+                label="iter",
+                it=it,
+                pos=pos_norm,
+                crossings=ncross,
+                chosen_edge=amax,
+                graph=g,
+                edge_list=edge_list,
+            )
         if ncross < best_cross:
             best_cross = ncross
             best_cross_it = it
@@ -341,7 +613,7 @@ def getLayout(g, params: LayoutParams):
             break
 
     # Apply Lloyd once after relaxation loop to smooth positions
-    relax_pos = _normalize_positions(best_pos)
+    relax_pos = _normalize_positions(best_pos, clamp=params.clamp_outliers)
     relax_cross = num_crossings(g, relax_pos)
     relax_edge_len = mean_edge_length(g, relax_pos)
 
@@ -350,7 +622,7 @@ def getLayout(g, params: LayoutParams):
     final_edge_len = relax_edge_len
     if params.apply_lloyd:
         final_pos_raw = lloyd_relax_layout(g, best_pos, n_iters=params.lloyd_iters)
-        final_pos = _normalize_positions(final_pos_raw)
+        final_pos = _normalize_positions(final_pos_raw, clamp=params.clamp_outliers)
         final_cross = num_crossings(g, final_pos)
         final_edge_len = mean_edge_length(g, final_pos)
         _log_position_stats("final_pos_lloyd", final_pos, debug)
@@ -359,11 +631,43 @@ def getLayout(g, params: LayoutParams):
             f"[layout] final (post-lloyd) crossings={final_cross} "
             f"(iters={params.lloyd_iters})",
         )
+        _append_animation_frame(
+            frames,
+            label="lloyd",
+            it=best_cross_it + 1,
+            pos=final_pos,
+            crossings=final_cross,
+            chosen_edge=None,
+            graph=g,
+            edge_list=edge_list,
+        )
+
+    _append_animation_frame(
+        frames,
+        label="final",
+        it=(best_cross_it + 1) if params.apply_lloyd else best_cross_it,
+        pos=final_pos,
+        crossings=final_cross,
+        chosen_edge=None,
+        graph=g,
+        edge_list=edge_list,
+    )
 
     # Keep edge relax attributes consistent with the layout used for best_pos
     for edge in g.edges:
         edge_key = _edge_key(edge)
         g.edges[edge]["relax"] = best_scale.get(edge_key, 1.0)
+
+    collapsed_graph = _collapse_mid_nodes(g)
+    collapsed_pos = {n: final_pos[n] for n in collapsed_graph.nodes() if n in final_pos}
+    if collapsed_pos:
+        final_cross = num_crossings(collapsed_graph, collapsed_pos)
+        final_edge_len = mean_edge_length(collapsed_graph, collapsed_pos)
+        if frames:
+            for idx in range(len(frames) - 1, -1, -1):
+                if frames[idx].get("label") == "final":
+                    frames[idx]["crossings"] = final_cross
+                    break
 
     return (
         init_cross,
@@ -424,38 +728,62 @@ def save_graph_pngs(
             lines.append("\n".join(details))
         return "\n".join(lines)
 
-    edges = list(graph.edges())
-    relax_vals = [graph.edges[e].get("relax", 1.0) for e in edges]
-    if relax_vals:
-        colored_edges = ["#ff0000" if val != 1.0 else "#999999" for val in relax_vals]
-    else:
-        colored_edges = "#999999"
-
     if use_relaxation:
         base_name = f"graph_{graph_id}_kr_{_format_float(k_r)}_kw_{_format_float(k_w)}"
     else:
         base_name = f"graph_{graph_id}"
 
-    def render_composite(edge_colors, colored_flag, suffix):
+    def _edge_colors_for_graph(draw_graph):
+        edges = list(draw_graph.edges())
+        relax_vals = [draw_graph.edges[e].get("relax", 1.0) for e in edges]
+        if relax_vals:
+            edge_colors = [
+                "#ff0000" if val != 1.0 else "#999999" for val in relax_vals
+            ]
+        else:
+            edge_colors = "#999999"
+        return edges, edge_colors
+
+    def render_composite(colored_flag, suffix):
         filename = Path(output_dir) / f"{base_name}_stages{suffix}.png"
         filename.parent.mkdir(parents=True, exist_ok=True)
         n_states = len(states)
         fig, axes = plt.subplots(1, n_states, figsize=(6 * n_states, 3 * n_states))
         if n_states == 1:
             axes = np.asarray([axes])
-        nodes = list(graph.nodes())
-        node_colors = [
-            "#d62728" if graph.nodes[n].get("is_mid") else "#1f77b4" for n in nodes
-        ]
         for idx, (stage_suffix, pos, crossing, label, edge_len) in enumerate(states):
             ax = axes[idx]
             ax.set_axis_off()
             ax.set_aspect("equal", adjustable="box")
             margin = 0.05
+            if stage_suffix in ("init", "final"):
+                draw_graph = _collapse_mid_nodes(graph)
+                draw_pos = {n: pos[n] for n in draw_graph.nodes() if n in pos}
+            else:
+                draw_graph = graph
+                draw_pos = pos
+            nodes = list(draw_graph.nodes())
+            n_comms = max(
+                (draw_graph.nodes[n].get("community", -1) for n in nodes), default=-1
+            ) + 1
+            if n_comms > 1:
+                cmap = cm.get_cmap("tab10" if n_comms <= 10 else "tab20")
+                node_colors = [
+                    "#aaaaaa" if draw_graph.nodes[n].get("is_mid")
+                    else cmap(draw_graph.nodes[n].get("community", 0) % cmap.N)
+                    for n in nodes
+                ]
+            else:
+                node_colors = [
+                    "#d62728" if draw_graph.nodes[n].get("is_mid") else "#1f77b4"
+                    for n in nodes
+                ]
+            edges, edge_colors = _edge_colors_for_graph(draw_graph)
             nx.draw_networkx(
-                graph,
-                pos=pos,
+                draw_graph,
+                pos=draw_pos,
                 nodelist=nodes,
+                edgelist=edges,
                 with_labels=False,
                 node_size=20,
                 node_color=node_colors,
@@ -476,8 +804,125 @@ def save_graph_pngs(
         fig.savefig(filename, dpi=200)
         plt.close(fig)
 
-    render_composite(colored_edges, True, "_colored")
+    render_composite(True, "_colored")
     # render_composite("#999999", False, "")
+
+
+def save_graph_animation(
+    graph_id,
+    graph,
+    frames,
+    output_dir,
+    k_r,
+    k_w,
+    fps=10,
+):
+    if not frames:
+        return
+    if not animation.writers.is_available("ffmpeg"):
+        print("ffmpeg not available; skipping animation output.")
+        return
+
+    if graph.number_of_edges() == 0:
+        return
+
+    if k_r is None or k_w is None:
+        base_name = f"graph_{graph_id}"
+    else:
+        base_name = f"graph_{graph_id}_kr_{_format_float(k_r)}_kw_{_format_float(k_w)}"
+
+    filename = Path(output_dir) / f"{base_name}_anim.mp4"
+    filename.parent.mkdir(parents=True, exist_ok=True)
+
+    fig, ax = plt.subplots(1, 1, figsize=(6, 6))
+    margin = 0.05
+
+    def _edge_colors(relax_vals):
+        if not relax_vals:
+            return "#999999"
+        relaxed_vals = [val for val in relax_vals if not np.isclose(val, 1.0)]
+        if not relaxed_vals:
+            return ["#999999"] * len(relax_vals)
+        vmin = min(relaxed_vals)
+        vmax = max(relaxed_vals)
+        norm = None if np.isclose(vmin, vmax) else colors.Normalize(vmin=vmin, vmax=vmax)
+        edge_colors = []
+        for val in relax_vals:
+            if np.isclose(val, 1.0):
+                edge_colors.append("#999999")
+            else:
+                edge_colors.append(cm.Reds(0.7) if norm is None else cm.Reds(norm(val)))
+        return edge_colors
+
+    def _render_frame(frame):
+        ax.clear()
+        ax.set_axis_off()
+        ax.set_aspect("equal", adjustable="box")
+
+        label = frame.get("label", "iter")
+        if label in ("final", "init_raw"):
+            draw_graph = _collapse_mid_nodes(graph)
+            pos = {n: frame["pos"][n] for n in draw_graph.nodes() if n in frame["pos"]}
+            edges = list(draw_graph.edges())
+            relax_vals = [draw_graph.edges[e].get("relax", 1.0) for e in edges]
+        else:
+            draw_graph = graph
+            pos = frame["pos"]
+            edges = frame.get("edge_list") or list(graph.edges())
+            relax_vals = frame.get("relax_vals", [])
+        nodes = list(draw_graph.nodes())
+        node_colors = [
+            "#d62728" if draw_graph.nodes[n].get("is_mid") else "#1f77b4"
+            for n in nodes
+        ]
+        edge_colors = _edge_colors(relax_vals)
+        nx.draw_networkx(
+            draw_graph,
+            pos=pos,
+            nodelist=nodes,
+            edgelist=edges,
+            with_labels=False,
+            node_size=20,
+            node_color=node_colors,
+            width=0.6,
+            edge_color=edge_colors,
+            ax=ax,
+        )
+
+        chosen_edge = frame.get("chosen_edge")
+        if chosen_edge is not None and label != "final":
+            if chosen_edge not in graph.edges:
+                chosen_edge = (chosen_edge[1], chosen_edge[0])
+            if chosen_edge in graph.edges:
+                nx.draw_networkx_edges(
+                    draw_graph,
+                    pos=pos,
+                    edgelist=[chosen_edge],
+                    width=2.0,
+                    edge_color="#ffcc00",
+                    ax=ax,
+                )
+
+        it = frame.get("it", 0)
+        crossings = frame.get("crossings", None)
+        if crossings is None:
+            title = f"{label} | it={it}"
+        else:
+            title = f"{label} | it={it} | crossings={crossings}"
+        ax.set_title(title, fontsize=10)
+        ax.set_xlim(-margin, 1 + margin)
+        ax.set_ylim(-margin, 1 + margin)
+
+    anim = animation.FuncAnimation(
+        fig,
+        _render_frame,
+        frames=frames,
+        interval=1000 / max(1, fps),
+        blit=False,
+    )
+    writer = animation.FFMpegWriter(fps=fps)
+    anim.save(filename, writer=writer, dpi=200)
+    plt.close(fig)
 
 
 def evaluateResults(task: TaskSpec):
@@ -506,6 +951,7 @@ def evaluateResults(task: TaskSpec):
         f"relax={layout.use_relaxation}",
     )
 
+    frames = [] if layout.animate else None
     (
         init_cross,
         init_edge_len,
@@ -519,7 +965,7 @@ def evaluateResults(task: TaskSpec):
         init_pos,
         relax_pos,
         end_pos,
-    ) = getLayout(task.graph.copy(), layout)
+    ) = getLayout(task.graph.copy(), layout, frames=frames)
 
     states = [
         ("init", init_pos, init_cross, "Initial", init_edge_len),
@@ -532,7 +978,7 @@ def evaluateResults(task: TaskSpec):
         states.append(("final", end_pos, final_cross, "After Lloyd", final_edge_len))
     elif layout.use_relaxation:
         # ensure a final state even without lloyd when relaxation ran
-        states.append(("final", relax_pos, relax_cross, "Final", relax_edge_len))
+        states.append(("final", relax_pos, final_cross, "Final", final_edge_len))
 
     save_graph_pngs(
         task.graph_id,
@@ -548,6 +994,16 @@ def evaluateResults(task: TaskSpec):
         layout.apply_lloyd,
         layout.lloyd_iters,
     )
+    if layout.animate:
+        save_graph_animation(
+            task.graph_id,
+            layout_graph,
+            frames,
+            task.output_dir,
+            layout.k_relax if layout.use_relaxation else None,
+            layout.k_weight if layout.use_relaxation else None,
+            fps=layout.animation_fps,
+        )
 
     res_k_relax = layout.k_relax if layout.use_relaxation else None
     res_k_weight = layout.k_weight if layout.use_relaxation else None
@@ -595,6 +1051,9 @@ def _build_param_grid(
     plot_dir,
     use_relaxation,
     layout_relax_seq=None,
+    animate=False,
+    animation_fps=10,
+    animation_every=1,
 ):
     k_relax_values = params["k_relax"] if use_relaxation else params["k_relax"][:1]
     k_weight_values = params["k_weight"] if use_relaxation else params["k_weight"][:1]
@@ -605,6 +1064,10 @@ def _build_param_grid(
     )
     apply_lloyd = params.get("apply_lloyd", True)
     lloyd_iters = params.get("lloyd_iters", 1)
+    betweenness_disabled = betweenness_mode is None
+    betweenness_mode_lower = (
+        betweenness_mode.lower() if isinstance(betweenness_mode, str) else ""
+    )
     if isinstance(layout_seq, str):
         layout_seq = [layout_seq]
     if isinstance(relax_seq, str):
@@ -630,8 +1093,19 @@ def _build_param_grid(
             layout_relaxation_sequence=relax_seq,
             apply_lloyd=apply_lloyd,
             lloyd_iters=lloyd_iters,
-            use_relaxation=use_relaxation and betweenness_mode.lower() != "original",
+            use_relaxation=use_relaxation
+            and not betweenness_disabled
+            and betweenness_mode_lower != "original",
+            use_mid_nodes=params.get("use_mid_nodes", True),
+            clamp_outliers=params.get("clamp_outliers", True),
+            use_multilevel=params.get("use_multilevel", False),
+            multilevel_local_iters=params.get("multilevel_local_iters", 100),
+            linlog=params.get("linlog", False),
+            seed=params.get("seed", 42),
             debug=debug,
+            animate=animate,
+            animation_fps=animation_fps,
+            animation_every=animation_every,
         )
         tasks.append(
             TaskSpec(
@@ -660,7 +1134,36 @@ def _build_param_grid(
     default=None,
     help="Force running with or without relaxation regardless of params file.",
 )
-def main(experiment_num, output_filepath, graph_id, use_relaxation):
+@click.option(
+    "--animation/--no-animation",
+    default=False,
+    help="Save an MP4 animation of each iteration (ffmpeg required).",
+)
+@click.option(
+    "--animation-fps",
+    type=int,
+    default=10,
+    show_default=True,
+    help="FPS for the MP4 animation when --animation is enabled.",
+)
+@click.option(
+    "--animation-every",
+    type=int,
+    default=1,
+    show_default=True,
+    help="Record every N iterations in the animation.",
+)
+@click.pass_context
+def main(
+    ctx,
+    experiment_num,
+    output_filepath,
+    graph_id,
+    use_relaxation,
+    animation,
+    animation_fps,
+    animation_every,
+):
     """Runs experiment using params{experiment_number}.json
     and saves the results in /data/experiment_results.
     """
@@ -670,6 +1173,22 @@ def main(experiment_num, output_filepath, graph_id, use_relaxation):
     params = _load_params(experiment_num, logger)
     if params is None:
         return
+
+    animation_source = ctx.get_parameter_source("animation")
+    animation_fps_source = ctx.get_parameter_source("animation_fps")
+    animation_every_source = ctx.get_parameter_source("animation_every")
+    if "animation" in params and animation_source != click.core.ParameterSource.COMMANDLINE:
+        animation = bool(params["animation"])
+    if (
+        "animation_fps" in params
+        and animation_fps_source != click.core.ParameterSource.COMMANDLINE
+    ):
+        animation_fps = int(params["animation_fps"])
+    if (
+        "animation_every" in params
+        and animation_every_source != click.core.ParameterSource.COMMANDLINE
+    ):
+        animation_every = int(params["animation_every"])
 
     print(params["dataset_src"])
     ds = GraphDataset.fromFile(params["dataset_src"])
@@ -684,7 +1203,7 @@ def main(experiment_num, output_filepath, graph_id, use_relaxation):
         logger.error(e)
         return
 
-    gs = [(idx, _add_mid_nodes(ds.getGraph(idx))) for idx in idxs]
+    gs = [(idx, ds.getGraph(idx)) for idx in idxs]
     num_graphs = len(gs)
     if num_graphs == 0:
         logger.warning("Dataset contains no graphs. Nothing to process.")
@@ -702,7 +1221,9 @@ def main(experiment_num, output_filepath, graph_id, use_relaxation):
     relaxation_flag = (
         params.get("use_relaxation", True) if use_relaxation is None else use_relaxation
     )
-    if betweenness_mode.lower() == "original":
+    if betweenness_mode is None:
+        relaxation_flag = False
+    elif isinstance(betweenness_mode, str) and betweenness_mode.lower() == "original":
         relaxation_flag = False
 
     tasks = _build_param_grid(
@@ -713,6 +1234,9 @@ def main(experiment_num, output_filepath, graph_id, use_relaxation):
         plot_dir,
         relaxation_flag,
         layout_relax_seq,
+        animate=animation,
+        animation_fps=animation_fps,
+        animation_every=animation_every,
     )
     total_tasks = len(tasks)
     if total_tasks == 0:
