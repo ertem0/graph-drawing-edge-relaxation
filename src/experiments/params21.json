@@ -19,5 +19,7 @@
     "clamp_outliers": true,
     "use_multilevel": true,
     "multilevel_local_iters": 10,
+    "color_relaxed_edges": true,
+    "color_nodes": true,
     "linlog": true
 }

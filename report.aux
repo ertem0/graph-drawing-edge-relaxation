@@ -1,0 +1,112 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{higueras2022}
+\citation{higueras2022}
+\providecommand \oddpage@label [2]{}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}{section.1}\protected@file@percent }
+\citation{Ead84}
+\citation{FR91}
+\citation{KK89}
+\citation{Kor05}
+\citation{Jacomy2014}
+\citation{Hu2005}
+\citation{HachulJunger2004}
+\citation{Gajer2000}
+\citation{Fre77}
+\citation{GirvanNewman2002}
+\citation{Bra01}
+\citation{Newman2005}
+\citation{BrandesFleischer2005}
+\citation{higueras2022}
+\citation{higueras2022}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Related Work}{2}{section.2}\protected@file@percent }
+\newlabel{sec:related}{{2}{2}{Related Work}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Force-directed and spectral graph drawing}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Multilevel and coarsening approaches}{2}{subsection.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Edge centrality measures}{2}{subsection.2.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.4}The edge relaxation framework}{2}{subsection.2.4}\protected@file@percent }
+\citation{higueras2022}
+\citation{Newman2005}
+\citation{Jacomy2014}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Edge current-flow betweenness centrality (CFBC) on a grid graph, with darker edges carrying more current. \emph  {Left:} a regular grid, where current distributes nearly uniformly across interior edges. \emph  {Right:} the same grid with one added diagonal edge, which acts as a bridge and concentrates current, yielding a much higher CFBC than any grid edge.}}{3}{figure.1}\protected@file@percent }
+\newlabel{fig:cfbc-grid}{{1}{3}{Edge current-flow betweenness centrality (CFBC) on a grid graph, with darker edges carrying more current. \emph {Left:} a regular grid, where current distributes nearly uniformly across interior edges. \emph {Right:} the same grid with one added diagonal edge, which acts as a bridge and concentrates current, yielding a much higher CFBC than any grid edge}{figure.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {3}Preliminaries}{3}{section.3}\protected@file@percent }
+\newlabel{sec:preliminaries}{{3}{3}{Preliminaries}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Graphs and drawings}{3}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Current-flow edge betweenness}{3}{subsection.3.2}\protected@file@percent }
+\newlabel{subsec:cfeb}{{3.2}{3}{Current-flow edge betweenness}{subsection.3.2}{}}
+\newlabel{eq:cfeb}{{1}{3}{Current-flow edge betweenness}{equation.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}ForceAtlas2}{3}{subsection.3.3}\protected@file@percent }
+\citation{higueras2022}
+\citation{higueras2022}
+\citation{Kor05}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}The edge relaxation framework}{4}{subsection.3.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}Methodology}{4}{section.4}\protected@file@percent }
+\newlabel{sec:methodology}{{4}{4}{Methodology}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Overall pipeline}{4}{subsection.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Multilevel initialization}{4}{subsection.4.2}\protected@file@percent }
+\newlabel{subsec:multilevel}{{4.2}{4}{Multilevel initialization}{subsection.4.2}{}}
+\citation{higueras2022}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Multilevel initialization (Section~\ref {subsec:multilevel}). \emph  {Left}: the quotient graph of communities, each super-node sized by community size and each super-edge weighted by the number of inter-community edges, laid out with ForceAtlas2 to fix cluster centroids. \emph  {Middle}: the community-aware initial layout, with each community's members placed locally around its centroid so clusters start pre-separated. \emph  {Right}: the final layout after edge relaxation.}}{5}{figure.2}\protected@file@percent }
+\newlabel{fig:multilevel}{{2}{5}{Multilevel initialization (Section~\ref {subsec:multilevel}). \emph {Left}: the quotient graph of communities, each super-node sized by community size and each super-edge weighted by the number of inter-community edges, laid out with ForceAtlas2 to fix cluster centroids. \emph {Middle}: the community-aware initial layout, with each community's members placed locally around its centroid so clusters start pre-separated. \emph {Right}: the final layout after edge relaxation}{figure.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Edge selection}{5}{subsection.4.3}\protected@file@percent }
+\newlabel{subsec:selection}{{4.3}{5}{Edge selection}{subsection.4.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Mid-node subdivision}{5}{subsection.4.4}\protected@file@percent }
+\newlabel{subsec:midnodes}{{4.4}{5}{Mid-node subdivision}{subsection.4.4}{}}
+\citation{higueras2022}
+\citation{higueras2022}
+\citation{higueras2022}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Mid-node subdivision. \emph  {Left}: relaxing a whole edge $\langle u, v \rangle $ loosens the spring between both endpoints, so $u$ and $v$ drift apart together. \emph  {Right}: with a mid-node $m$, relaxing only the half-edge $\langle u, m \rangle $ lets $u$ move while $v$ stays put, giving one-sided control.}}{6}{figure.3}\protected@file@percent }
+\newlabel{fig:midnode}{{3}{6}{Mid-node subdivision. \emph {Left}: relaxing a whole edge $\langle u, v \rangle $ loosens the spring between both endpoints, so $u$ and $v$ drift apart together. \emph {Right}: with a mid-node $m$, relaxing only the half-edge $\langle u, m \rangle $ lets $u$ move while $v$ stays put, giving one-sided control}{figure.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Outlier control}{6}{subsection.4.5}\protected@file@percent }
+\newlabel{subsec:outlier}{{4.5}{6}{Outlier control}{subsection.4.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}Pseudocode}{6}{subsection.4.6}\protected@file@percent }
+\citation{higueras2022}
+\citation{higueras2022}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Effect of outlier clamping (Section~\ref {subsec:outlier}) on bounding-box normalization. \emph  {Left}: the initial layout. \emph  {Middle}: without clamping, a couple of runaway nodes push the bounding box outward, so normalization squashes the rest of the graph into a tiny region. \emph  {Right}: clamping nodes beyond the 95th-percentile centroid distance restores a usable, well-spread drawing. Crossing counts are reported above each panel.}}{7}{figure.4}\protected@file@percent }
+\newlabel{fig:outlier}{{4}{7}{Effect of outlier clamping (Section~\ref {subsec:outlier}) on bounding-box normalization. \emph {Left}: the initial layout. \emph {Middle}: without clamping, a couple of runaway nodes push the bounding box outward, so normalization squashes the rest of the graph into a tiny region. \emph {Right}: clamping nodes beyond the 95th-percentile centroid distance restores a usable, well-spread drawing. Crossing counts are reported above each panel}{figure.4}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Experiments}{7}{section.5}\protected@file@percent }
+\newlabel{sec:experiments}{{5}{7}{Experiments}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Dataset}{7}{subsection.5.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}Metrics and protocol}{7}{subsection.5.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.3}Hyperparameter selection}{7}{subsection.5.3}\protected@file@percent }
+\newlabel{subsec:hpselect}{{5.3}{7}{Hyperparameter selection}{subsection.5.3}{}}
+\citation{higueras2022}
+\@writefile{loa}{\contentsline {algocf}{\numberline {1}{\ignorespaces Graph drawing with edge relaxation (modified). Differences from \cite  {higueras2022} are marked in the comments.}}{8}{algocf.1}\protected@file@percent }
+\newlabel{alg:relax}{{1}{8}{Pseudocode}{algocf.1}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Dataset categories with typical size and initial edge crossings (on the spectral$\to $ForceAtlas2 layout, before relaxation). The $|V|$, $|E|$, and Crossings columns report medians; Range is the min--max of initial crossings. Higher counts indicate more tangled graphs.}}{8}{table.1}\protected@file@percent }
+\newlabel{tab:categories}{{1}{8}{Dataset categories with typical size and initial edge crossings (on the spectral$\to $ForceAtlas2 layout, before relaxation). The $|V|$, $|E|$, and Crossings columns report medians; Range is the min--max of initial crossings. Higher counts indicate more tangled graphs}{table.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.4}Methods compared}{8}{subsection.5.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Crossing reduction under current-flow betweenness as a function of the selection sensitivity $k_s$, one line per relaxation rate $k_r$. For reference, the dashed line is shortest-path edge betweenness ($22.5\%$) and the dash-dotted line is ForceAtlas2 with no relaxation ($20.7\%$). The best current-flow setting, $(k_r^\star , k_s^\star ) = (0.05, 0.9)$, reaches about $23.1\%$.}}{9}{figure.5}\protected@file@percent }
+\newlabel{fig:sweep}{{5}{9}{Crossing reduction under current-flow betweenness as a function of the selection sensitivity $k_s$, one line per relaxation rate $k_r$. For reference, the dashed line is shortest-path edge betweenness ($22.5\%$) and the dash-dotted line is ForceAtlas2 with no relaxation ($20.7\%$). The best current-flow setting, $(k_r^\star , k_s^\star ) = (0.05, 0.9)$, reaches about $23.1\%$}{figure.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.5}Quantitative results}{9}{subsection.5.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.6}Qualitative results}{9}{subsection.5.6}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Weighted crossing reduction by method and graph category. The dashed line is the no-relaxation ForceAtlas2 baseline.}}{10}{figure.6}\protected@file@percent }
+\newlabel{fig:bycategory}{{6}{10}{Weighted crossing reduction by method and graph category. The dashed line is the no-relaxation ForceAtlas2 baseline}{figure.6}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Weighted crossing reduction (\%) per method and category, the values plotted in Figure~\ref {fig:bycategory}. All graphs: $n=78$; Social: $47$; Transportation: $16$; Biological: $15$.}}{10}{table.2}\protected@file@percent }
+\newlabel{tab:bycategory}{{2}{10}{Weighted crossing reduction (\%) per method and category, the values plotted in Figure~\ref {fig:bycategory}. All graphs: $n=78$; Social: $47$; Transportation: $16$; Biological: $15$}{table.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Discussion}{10}{section.6}\protected@file@percent }
+\newlabel{sec:discussion}{{6}{10}{Discussion}{section.6}{}}
+\citation{higueras2022}
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces Representative layouts before and after our method across categories.}}{11}{figure.7}\protected@file@percent }
+\newlabel{fig:qualitative}{{7}{11}{Representative layouts before and after our method across categories}{figure.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Conclusion}{11}{section.7}\protected@file@percent }
+\newlabel{sec:conclusion}{{7}{11}{Conclusion}{section.7}{}}
+\bibcite{higueras2022}{1}
+\bibcite{FR91}{2}
+\bibcite{Kor05}{3}
+\bibcite{Ead84}{4}
+\bibcite{KK89}{5}
+\bibcite{Gajer2000}{6}
+\bibcite{HachulJunger2004}{7}
+\bibcite{Hu2005}{8}
+\bibcite{Jacomy2014}{9}
+\@writefile{toc}{\contentsline {paragraph}{Future work.}{12}{section*.1}\protected@file@percent }
+\bibcite{Fre77}{10}
+\bibcite{GirvanNewman2002}{11}
+\bibcite{Bra01}{12}
+\bibcite{Newman2005}{13}
+\bibcite{BrandesFleischer2005}{14}
+\gdef \@abspage@last{13}

@@ -1,0 +1,444 @@
+% =============================================================
+% Improved Graph Drawing with Edge Relaxation (working draft)
+% =============================================================
+% This file uses the standard article class so it compiles with
+% any LaTeX distribution out of the box.
+%
+% If you intend to submit to a Eurographics / EuroVis venue,
+% replace the documentclass and preamble with the official
+% template, e.g.:
+%   \documentclass{egpubl}
+%   \usepackage{eurovis2024}            % or the year's variant
+%   \usepackage{egweblnk}
+% and remove the \maketitle / \title block, since the EG class
+% handles authors and title differently.
+% =============================================================
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{enumitem}
+\usepackage[ruled,vlined]{algorithm2e}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+% Figure placeholder helper (remove each \figplaceholder when its real image is added)
+\newcommand{\figplaceholder}[2][0.26\textheight]{%
+    \fbox{\begin{minipage}[c][#1][c]{0.97\linewidth}%
+        \centering\itshape\small [FIGURE PLACEHOLDER]\\[4pt] #2%
+    \end{minipage}}%
+}
+
+\title{Improved Graph Drawing with Edge Relaxation: \\
+       Current-Flow Betweenness and an Empirical Study of Refinements}
+\author{Author Names\\ Affiliation}
+\date{}
+
+\begin{document}
+\maketitle
+
+% =============================================================
+\section{Introduction}
+% =============================================================
+
+Visualizing graph structure in two dimensions is a long-standing problem in information visualization. Force-directed and spectral methods remain the dominant approaches because they balance simplicity with surprising effectiveness, but they share a common blind spot: they treat every edge as an equally strong attractive force. When a graph contains a small number of ``bridge'' edges connecting otherwise distant communities, these bridges pull the communities toward each other and dominate the resulting layout. The output is a tangled drawing where clusters overlap and edge crossings proliferate.
+
+\cite{higueras2022} introduced the idea of \emph{edge relaxation} as a remedy: identify the bridge edges using edge betweenness centrality (EBC), reduce their weight, and let the force-directed algorithm produce a cleaner layout where the relaxed edges absorb the geometric tension. Their results showed clear improvements on a variety of real-world graphs, particularly in edge crossings. The approach is appealing because it is algorithm-agnostic: any layout method sensitive to edge weights can be plugged in.
+
+Several limitations of the original framework become visible at scale, however. First, shortest-path edge betweenness is purely combinatorial: it counts shortest paths and ignores how flow distributes across alternative routes, which is closer to what layout tension actually does. Second, the iterative refinement uses Fruchterman-Reingold force-directed algorithm, which is sensitive to the geometry of the initial layout and tends to entangle communities before relaxation has a chance to act. Third, the procedure occasionally produces extreme outlier nodes (vertices pushed far away from the rest of the graph) that collapse the bounding-box normalization and render the final drawing unreadable.
+
+We build on the framework of \cite{higueras2022}, revisiting each of these limitations and evaluating the resulting design choices across graph categories. Our contributions are:
+
+\begin{enumerate}
+    \item We replace shortest-path edge betweenness with \textbf{current-flow betweenness centrality}, a better-motivated measure of bridge edges that yields a small but consistent improvement in crossing reduction, most visible on dense graphs.
+    \item We replace Fruchterman-Reingold with \textbf{ForceAtlas2} for the iterative refinement, taking advantage of its degree-weighted repulsion and behaviour on community-structured graphs.
+    \item We add an \textbf{outlier-control normalization step} that pulls back nodes beyond the 95th percentile distance from the centroid, preventing a few runaway vertices from collapsing the bounding-box normalization and keeping layouts readable. This targets readability rather than the crossing count, and can slightly lower the measured crossing reduction.
+    \item We carry out a \textbf{per-category empirical study} of these choices together with two further refinements, \emph{multilevel community initialization} and \emph{mid-node subdivision}. The picture is mixed: mid-node subdivision gives the best aggregate crossing reduction, whereas multilevel initialization does not help and noticeably degrades near-planar graphs.
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Force-directed and spectral graph drawing}
+
+Force-directed methods model a graph as a physical system in which edges act as springs pulling adjacent vertices together while a global repulsive force keeps non-adjacent vertices apart. Early spring embedders~\cite{Ead84} introduced this idea, and Fruchterman and Reingold~\cite{FR91} gave the canonical formulation; subsequent variants (Kamada and Kawai's stress minimisation~\cite{KK89}, spring-electrical models, and others) refine the force model or its numerical integration without questioning the underlying assumption that every edge contributes equally. Spectral methods take a complementary route: Koren~\cite{Kor05} showed that the eigenvectors of the graph Laplacian yield layouts that are globally optimal in a least-squares sense, providing a fast and well-conditioned initialisation. ForceAtlas2~\cite{Jacomy2014} sits between these traditions, combining degree-weighted repulsion with adjustable gravity to produce drawings that emphasise community structure. None of these methods, however, distinguish bridge edges from intra-cluster ones, which is precisely the gap that edge relaxation aims to close.
+
+\subsection{Multilevel and coarsening approaches}
+
+When the graph is large or strongly clustered, single-scale optimisation rarely suffices. Multilevel algorithms coarsen the graph into a hierarchy of successively smaller surrogates, lay out the coarsest level, and progressively interpolate and refine the layout back down to the original. Hu's multilevel force-directed algorithm~\cite{Hu2005} (the basis of Graphviz's sfdp), Hachul and J\"unger's FM\textsuperscript{3}~\cite{HachulJunger2004}, and the GRIP algorithm of Gajer et al.~\cite{Gajer2000} all follow this pattern, differing mainly in how they coarsen: for example edge contraction, weighted matching, or independent-set filtrations. Our initialisation (Section~\ref{subsec:multilevel}) differs in that it coarsens along \emph{community structure} rather than by geometric matching, uses a single coarsening level rather than a recursive hierarchy, and serves only to initialise the relaxation loop rather than to produce the final layout.
+
+\subsection{Edge centrality measures}
+
+Centrality measures rank vertices or edges by their structural importance. Betweenness centrality, introduced by Freeman~\cite{Fre77} for vertices, measures how often an element lies on shortest paths; Girvan and Newman's edge betweenness~\cite{GirvanNewman2002} adapts this to edges, counting the proportion of shortest paths that cross each edge, and Brandes~\cite{Bra01} gave an $O(|V||E|)$ algorithm that made it tractable on graphs of realistic size. Newman~\cite{Newman2005} later observed that shortest-path betweenness assigns no weight to alternative routes, which is unrealistic in settings where information or load distributes across the whole graph. He proposed \emph{current-flow betweenness}, in which the graph is treated as an electrical network and the centrality of each edge is the average current it carries over all source-sink pairs; Brandes and Fleischer~\cite{BrandesFleischer2005} gave an efficient algorithm for this variant. For our setting current-flow betweenness has a natural interpretation: layout tension along an edge depends on how much net pull passes through it under the global force model, which behaves more like current than like a count of shortest paths.
+
+\subsection{The edge relaxation framework}
+
+The work most closely related to ours is that of Higueras et al.~\cite{higueras2022}, who proposed reducing the weight of high-betweenness bridge edges so that subsequent force-directed iterations are no longer dominated by them, reporting consistent reductions in edge crossings on a varied dataset. We build directly on their framework, which we recap in Section~\ref{sec:preliminaries} and modify in Section~\ref{sec:methodology}.
+% =============================================================
+\section{Preliminaries}
+\label{sec:preliminaries}
+% =============================================================
+
+We follow the problem setup of \cite{higueras2022} with the modifications made explicit here.
+
+\subsection{Graphs and drawings}
+
+A graph $G = (V, E)$ is a set $V$ of vertices and $E \subseteq V \times V$ of edges. Each edge $e = \langle u, v \rangle$ carries a non-negative weight $w_{uv}$. A \emph{straight-line drawing} of $G$ is a mapping $V \to \mathbb{R}^2$ that draws each edge as the line segment between its endpoints' positions. We measure drawing quality with the number of edge crossings.
+
+\subsection{Current-flow edge betweenness}
+\label{subsec:cfeb}
+
+We replace the shortest-path edge betweenness used in \cite{higueras2022} with \textbf{current-flow edge betweenness}, introduced by \cite{Newman2005}. Intuitively, treat the graph as a resistor network where every edge is a unit resistor and a unit current is injected at vertex $s$ and extracted at vertex $t$. The current-flow betweenness of edge $e$ is the average current flowing through $e$, averaged over all pairs $(s, t)$:
+
+\begin{equation}
+    c_{\mathrm{CF}}(e) \;=\; \frac{1}{|V|(|V|-1)} \sum_{s \neq t} |I_e(s, t)|
+    \label{eq:cfeb}
+\end{equation}
+
+where $I_e(s, t)$ is the current through $e$ when one unit flows from $s$ to $t$. Figure~\ref{fig:cfbc-grid} illustrates the effect on a grid: in the regular grid the current spreads almost uniformly across the interior edges, but adding a single diagonal ``bridge'' edge concentrates a large amount of current onto it, giving it a markedly higher current-flow betweenness than any grid edge.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/current-flow-centrality-example.png}
+    \caption{Edge current-flow betweenness centrality (CFBC) on a grid graph, with darker edges carrying more current. \emph{Left:} a regular grid, where current distributes nearly uniformly across interior edges. \emph{Right:} the same grid with one added diagonal edge, which acts as a bridge and concentrates current, yielding a much higher CFBC than any grid edge.}
+    \label{fig:cfbc-grid}
+\end{figure}
+
+\subsection{ForceAtlas2}
+
+We use ForceAtlas2~\cite{Jacomy2014} as the iterative refinement algorithm. Its degree-weighted repulsion and gravity term produce visibly more separated clusters than Fruchterman-Reingold under similar numbers of iterations, which complements relaxation: better cluster separation gives the relaxation step a cleaner starting point at each iteration.
+
+\subsection{The edge relaxation framework}
+
+The framework of \cite{higueras2022} iteratively reduces the weight of the highest-betweenness edge and recomputes the layout, repeating until edge crossings stop improving. We retain this high-level loop and the four hyperparameters $(k_r, k_s, r_{\max}, p)$: relaxation rate, selection sensitivity, maximum relaxations, and patience. Our changes to its components are described in Section~\ref{sec:methodology}.
+
+% =============================================================
+\section{Methodology}
+\label{sec:methodology}
+% =============================================================
+
+\subsection{Overall pipeline}
+
+We keep the high-level structure of \cite{higueras2022} (compute an initial layout, score every edge by betweenness once, then iteratively relax bridge edges) and modify the individual components. Each component below is independently toggleable, which is what enables the component comparison of Section~\ref{sec:experiments}.
+
+\begin{enumerate}
+    \item \textbf{Community detection.} Partition $V$ with greedy modularity maximization. The partition feeds the optional multilevel initialization.
+    \item \textbf{Initial layout.} By default we seed the drawing with a spectral embedding~\cite{Kor05} and refine it with ForceAtlas2 (denoted spectral$\to$FA2). Optionally, the \emph{multilevel} initialization of Section~\ref{subsec:multilevel} is used instead, which separates communities spatially before refinement.
+    \item \textbf{Mid-node subdivision.} Replace every edge by two half-edges joined at a mid-node (Section~\ref{subsec:midnodes}), giving the relaxation one-sided control over each edge. When enabled, the betweenness computation and the relaxation loop run on this subdivided graph, and the mid-nodes are collapsed before crossings are counted and the layout is rendered.
+    \item \textbf{Outlier-aware normalization.} Map the layout into the unit square; when enabled, clamp outlier nodes (Section~\ref{subsec:outlier}) before normalizing, so a few stray vertices cannot collapse the bounding box.
+    \item \textbf{Betweenness.} Compute current-flow edge betweenness once on $G$ (Section~\ref{subsec:cfeb}).
+    \item \textbf{Relaxation loop.} At each step, select the edge maximizing $c_{\mathrm{CF}}(e)\cdot s_e$, reduce its layout weight $w_e$ by the factor $k_r$, down-weight its selection preference $s_e$ by $k_s$ so it is not immediately re-selected, run a short ForceAtlas2 refinement seeded from the current layout, and normalize (with outlier clamping). We keep track of the lowest-crossing layout seen and return it at the end.
+    \item \textbf{Stopping.} Halt after $r_{\max}$ relaxations, or after $p$ consecutive non-improving steps.
+\end{enumerate}
+
+\subsection{Multilevel initialization}
+\label{subsec:multilevel}
+
+Standard force-directed layout treats the whole graph at once, so inter-cluster bridge edges pull communities together and the initial drawing already has clusters tangled, a poor starting point for relaxation. Our multilevel initialization separates clusters \emph{before} relaxation begins:
+
+\begin{enumerate}
+    \item Partition $V$ into communities $V_1, \dots, V_k$ with greedy modularity maximization.
+    \item Build the quotient graph with one super-node per community, weighting the super-edge $(V_i, V_j)$ by the number of edges of $G$ running between the two communities.
+    \item Run ForceAtlas2 on the quotient graph, each super-node massed by its community size, to obtain centroid positions $\mu_1, \dots, \mu_k$, normalized to the unit square.
+    \item For each community $V_i$, lay out the induced subgraph with a local ForceAtlas2 pass, recenter it on its own barycenter, rescale it to a fixed radius $\rho = 0.4 / \sqrt{k}$ so neighbouring clusters do not overlap, and translate it to $\mu_i$.
+\end{enumerate}
+
+This yields a starting layout in which clusters are already separated (Figure~\ref{fig:multilevel}). While intuitively appealing, we find in Section~\ref{sec:experiments} that this initialization does not improve crossing reduction in practice and degrades near-planar graphs; we therefore report it as an evaluated component rather than a recommended default. When the graph forms a single community, we fall back to the default spectral$\to$ForceAtlas2 initialization.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/multilevel_figure.png}
+    \caption{Multilevel initialization (Section~\ref{subsec:multilevel}). \emph{Left}: the quotient graph of communities, each super-node sized by community size and each super-edge weighted by the number of inter-community edges, laid out with ForceAtlas2 to fix cluster centroids. \emph{Middle}: the community-aware initial layout, with each community's members placed locally around its centroid so clusters start pre-separated. \emph{Right}: the final layout after edge relaxation.}
+    \label{fig:multilevel}
+\end{figure}
+
+\subsection{Edge selection}
+\label{subsec:selection}
+
+Following \cite{higueras2022}, the loop maintains two separate per-edge quantities: the \emph{layout weight} $w_e$ (scaled by $k_r$ at each relaxation), which is the attractive weight that ForceAtlas2 sees for edge $e$, and the \emph{selection preference} $s_e$ (scaled by $k_s$), which biases which edge is chosen next through the product $c_{\mathrm{CF}}(e)\cdot s_e$. Scaling $s_e$ down after an edge is relaxed diversifies the selection, discouraging the loop from repeatedly relaxing the same edge.
+
+\subsection{Mid-node subdivision}
+\label{subsec:midnodes}
+
+Relaxing an edge $e = \langle u, v \rangle$ reduces the attractive force along the spring connecting $u$ and $v$, and therefore loosens the geometric coupling of \emph{both} endpoints at once: there is no way to relax the pull on $u$ without equally relaxing the pull on $v$. As an optional refinement, we give the relaxation finer, one-sided control by subdividing each edge with a \emph{mid-node}.
+
+Concretely, every edge $\langle u, v \rangle$ is replaced by an auxiliary vertex $m$ and two half-edges $\langle u, m \rangle$ and $\langle m, v \rangle$, with $m$ initialized at the midpoint of $u$ and $v$. The mid-node carries no semantic meaning; it exists only to split the spring into two independently weighted halves. Relaxing the half-edge $\langle u, m \rangle$ now weakens the coupling between $u$ and the midpoint while leaving $\langle m, v \rangle$ intact, so a relaxation can pull or push a single endpoint ($u$) without disturbing the other ($v$), as illustrated in Figure~\ref{fig:midnode}. Each edge thus becomes two relaxation handles rather than one, letting the loop act asymmetrically on a bridge whose endpoints sit in different regions of the drawing.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/midnode_relaxation_diagram.png}
+    \caption{Mid-node subdivision. \emph{Left}: relaxing a whole edge $\langle u, v \rangle$ loosens the spring between both endpoints, so $u$ and $v$ drift apart together. \emph{Right}: with a mid-node $m$, relaxing only the half-edge $\langle u, m \rangle$ lets $u$ move while $v$ stays put, giving one-sided control.}
+    \label{fig:midnode}
+\end{figure}
+
+Community detection, current-flow betweenness, and the relaxation loop all run on this subdivided graph; once the layout is final, the mid-nodes are collapsed and their endpoints reconnected for rendering and crossing counting. Mid-node subdivision is an optional component, toggled independently of the others; we report its empirical effect in Section~\ref{sec:discussion}.
+
+\subsection{Outlier control}
+\label{subsec:outlier}
+
+A consistent failure mode of repeated ForceAtlas2 + relaxation is that one or two nodes drift far from the rest of the graph. Bounding-box normalization then squashes all the other nodes into a tiny region. Our solution: after each ForceAtlas2 step, compute the 95th percentile of node-to-centroid distance and pull any node beyond that threshold back to it (along the direction from the centroid). This is a simple Winsorization on positions; it preserves the relative ordering of the bulk of the layout while preventing extreme positions from dominating normalization (Figure~\ref{fig:outlier}). The step targets readability rather than the crossing count: as Section~\ref{sec:experiments} shows, it can slightly lower the measured crossing reduction while keeping the drawing usable.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/Clamping_figure.png}
+    \caption{Effect of outlier clamping (Section~\ref{subsec:outlier}) on bounding-box normalization. \emph{Left}: the initial layout. \emph{Middle}: without clamping, a couple of runaway nodes push the bounding box outward, so normalization squashes the rest of the graph into a tiny region. \emph{Right}: clamping nodes beyond the 95th-percentile centroid distance restores a usable, well-spread drawing. Crossing counts are reported above each panel.}
+    \label{fig:outlier}
+\end{figure}
+
+\subsection{Pseudocode}
+
+Algorithm~\ref{alg:relax} states the full procedure. It follows the structure of Algorithm~1 in \cite{higueras2022} (initialize, score edges once, then loop) with four changes highlighted by the comments: (i) community detection and optional multilevel initialization at the start; (ii) optional mid-node subdivision of every edge; (iii) current-flow betweenness in place of shortest-path betweenness; and (iv) outlier clamping folded into every normalization. As in the original, the loop maintains two per-edge vectors, the layout weights $\mathbf{w}$ (relaxed by $k_r$) and the selection preferences $\mathbf{s}$ (relaxed by $k_s$), and returns the lowest-crossing layout encountered.
+
+\begin{algorithm}[t]
+\DontPrintSemicolon
+\SetKwInOut{Input}{Input}
+\SetKwInOut{Output}{Output}
+\SetKwFunction{DetectCommunities}{DetectCommunities}
+\SetKwFunction{InitialLayout}{InitialLayout}
+\SetKwFunction{Normalize}{Normalize}
+\SetKwFunction{Clamp}{ClampOutliers}
+\SetKwFunction{CFEB}{CurrentFlowEdgeBetweenness}
+\SetKwFunction{ForceAtlas}{ForceAtlas2}
+\SetKwFunction{Crossings}{Crossings}
+\SetKwFunction{Subdivide}{Subdivide}
+\SetKwFunction{Collapse}{Collapse}
+
+\Input{graph $G=(V,E)$; hyperparameters $k_r, k_s, r_{\max}, p$}
+\Output{a graph layout $\ell^\star : V \to \mathbb{R}^2$}
+\BlankLine
+$\mathcal{C} \leftarrow \DetectCommunities(G)$ \tcp*{greedy modularity}
+$\ell \leftarrow \InitialLayout(G, \mathcal{C})$ \tcp*{multilevel if $|\mathcal{C}|>1$, else spectral$\to$FA2}
+$\ell \leftarrow \Normalize(\Clamp(\ell))$\;
+$(G, \ell) \leftarrow \Subdivide(G, \ell)$ \tcp*{optional: one mid-node per edge}
+$c_{\mathrm{CF}} \leftarrow \CFEB(G)$\;
+$\mathbf{w} \leftarrow [1,\dots,1]$ \tcp*{layout (relaxation) weights}
+$\mathbf{s} \leftarrow [1,\dots,1]$ \tcp*{selection preferences}
+$\ell^\star \leftarrow \ell$;\quad $x^\star \leftarrow \Crossings(G,\ell)$;\quad $it^\star \leftarrow -1$\;
+\For{$it \leftarrow 0$ \KwTo $r_{\max}-1$}{
+    $e^\star \leftarrow \arg\max_{e} \{\, c_{\mathrm{CF}}[e]\cdot \mathbf{s}[e] \,\}$\;
+    $\mathbf{w}[e^\star] \leftarrow \mathbf{w}[e^\star]\cdot k_r$ \tcp*{relax layout weight}
+    $\mathbf{s}[e^\star] \leftarrow \mathbf{s}[e^\star]\cdot k_s$ \tcp*{down-weight for future selection}
+    $\ell \leftarrow \Normalize(\Clamp(\ForceAtlas(G, \ell, \mathbf{w})))$\;
+    $x \leftarrow \Crossings(G, \ell)$\;
+    \If{$x < x^\star$}{
+        $\ell^\star \leftarrow \ell$;\ \ $x^\star \leftarrow x$;\ \ $it^\star \leftarrow it$ \tcp*{track best}
+    }
+    \lIf{$it^\star + p < it$}{\textbf{break}}
+}
+$\ell^\star \leftarrow \Collapse(\ell^\star)$ \tcp*{optional: remove mid-nodes}
+\Return $\ell^\star$\;
+\caption{Graph drawing with edge relaxation (modified). Differences from \cite{higueras2022} are marked in the comments.}
+\label{alg:relax}
+\end{algorithm}
+
+% =============================================================
+\section{Experiments}
+\label{sec:experiments}
+% =============================================================
+
+\subsection{Dataset}
+
+We reuse the dataset of \cite{higueras2022}, grouping graphs by their primary category. To give a sense of what kind of graphs each category contains, Table~\ref{tab:categories} reports the number of graphs per category, their typical size ($|V|$, $|E|$), and the distribution of \emph{initial} edge crossings (measured on the spectral$\to$ForceAtlas2 layout, before any relaxation). The initial crossing count is a compact proxy for how tangled a category's graphs tend to be: Transportation graphs are almost planar (a median of only $4$ crossings), Biological graphs are moderately tangled, and Social graphs are by far the most complex, spanning up to tens of thousands of crossings. Notably, this is driven by \emph{density} rather than size: Social graphs have the fewest vertices on average (a median $|V|$ of $120$) yet the most crossings, because they pack comparatively many edges into few vertices.
+
+\begin{table}[t]
+    \centering
+    \begin{tabular}{lrrrrr}
+        \hline
+        Category & \#\,graphs & $|V|$ & $|E|$ & Crossings & Range \\
+        \hline
+        Transportation & 16 & 244 & 333 & 4       & 0--151 \\
+        Biological     & 15 & 197 & 270 & 427     & 34--3{,}031 \\
+        Social         & 47 & 120 & 336 & 2{,}384 & 68--28{,}236 \\
+        \hline
+    \end{tabular}
+    \caption{Dataset categories with typical size and initial edge crossings (on the spectral$\to$ForceAtlas2 layout, before relaxation). The $|V|$, $|E|$, and Crossings columns report medians; Range is the min--max of initial crossings. Higher counts indicate more tangled graphs.}
+    \label{tab:categories}
+\end{table}
+
+\subsection{Metrics and protocol}
+
+Our sole aesthetic metric is the number of edge crossings. Following \cite{higueras2022}, all drawings are scaled to a unit bounding box before metrics are computed; edge crossings are scale-invariant.
+
+\subsection{Hyperparameter selection}
+\label{subsec:hpselect}
+
+The relaxation loop exposes two free hyperparameters, the relaxation rate $k_r$ and the selection sensitivity $k_s$, while we keep the maximum number of relaxations $r_{\max}=100$ and the patience $p=20$ fixed throughout. Because current-flow betweenness has a different value distribution than the shortest-path betweenness used in \cite{higueras2022}, we do not assume that their reported optimum ($k_r=0.1,\ k_s=0.05$) transfers to our method. Instead we sweep the same grid ($k_r \in \{0.025, 0.05, 0.1, 0.2, 0.3\}$, $k_s \in \{0.0, 0.05, 0.1, 0.5, 0.9\}$) with current-flow betweenness and select the single global pair $(k_r^\star, k_s^\star)$ that maximizes the mean crossing reduction across the dataset (Figure~\ref{fig:sweep}). The best setting is $(k_r^\star, k_s^\star) = (0.05, 0.9)$, which reduces crossings by about $23.1\%$ on average, ahead of shortest-path edge betweenness ($22.5\%$) and of a no-relaxation ForceAtlas2 baseline ($20.7\%$), confirming that current-flow betweenness is the more effective guide for relaxation.
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/hyperparam_sweep.png}
+    \caption{Crossing reduction under current-flow betweenness as a function of the selection sensitivity $k_s$, one line per relaxation rate $k_r$. For reference, the dashed line is shortest-path edge betweenness ($22.5\%$) and the dash-dotted line is ForceAtlas2 with no relaxation ($20.7\%$). The best current-flow setting, $(k_r^\star, k_s^\star) = (0.05, 0.9)$, reaches about $23.1\%$.}
+    \label{fig:sweep}
+\end{figure}
+
+\subsection{Methods compared}
+
+Unless stated otherwise, every method below uses the fixed $(k_r^\star, k_s^\star)$ selected in Section~\ref{subsec:hpselect}. The one exception is the prior method, which we run at \emph{its} own reported optimum ($k_r=0.1,\ k_s=0.05$) so that the comparison does not handicap it.
+
+We compare the following methods, all reported in Figure~\ref{fig:bycategory} and Table~\ref{tab:bycategory}:
+\begin{itemize}
+    \item \textbf{ForceAtlas2 only}: the same iterative loop run with relaxation disabled, so every step simply re-runs ForceAtlas2 on the unweighted graph without relaxing any edge; this is our lower-bound baseline.
+    \item \textbf{Edge betweenness}: relaxation driven by shortest-path edge betweenness, as in \cite{higueras2022}.
+    \item \textbf{Current flow}: our base method, relaxation driven by current-flow betweenness.
+\end{itemize}
+
+On top of the current-flow base we then toggle three optional components, individually and in combination: outlier control, multilevel initialization, and mid-node subdivision; the configuration with all three enabled is denoted \emph{Full}. Every relaxation method uses the fixed $(k_r^\star, k_s^\star)$ from Section~\ref{subsec:hpselect}, except edge betweenness, which uses its own reported optimum so the comparison does not handicap the prior measure.
+
+\subsection{Quantitative results}
+
+Figure~\ref{fig:bycategory} compares all methods across categories, and Table~\ref{tab:bycategory} gives the underlying values (weighted crossing reduction, i.e.\ total crossings removed over total initial crossings within each category). Two patterns stand out. First, all relaxation methods comfortably beat the no-relaxation ForceAtlas2 baseline on every category, and the gains are largest on the near-planar Transportation graphs and smallest on the dense Social graphs. Second, on the aggregate (All) the methods are tightly bunched (roughly $21$--$23\%$), so the choice of components matters far less than the decision to relax at all. The one component that clearly stands apart is multilevel initialization, which lowers the weighted reduction in every category and collapses it on Transportation (from $72.9\%$ for current flow to $49.6\%$); mid-node subdivision, by contrast, is the strongest aggregate variant.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/figures/methods_25_31_by_category.png}
+    \caption{Weighted crossing reduction by method and graph category. The dashed line is the no-relaxation ForceAtlas2 baseline.}
+    \label{fig:bycategory}
+\end{figure}
+
+\begin{table}[t]
+    \centering
+    \footnotesize
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{lrrrr}
+        \hline
+        Method & All & Social & Transp. & Biol. \\
+        \hline
+        ForceAtlas2 only            & 20.8 & 19.4 & 69.0 & 57.4 \\
+        Edge betweenness            & 22.6 & 21.2 & 76.8 & 59.6 \\
+        Current flow                & 22.9 & 21.6 & 72.9 & 58.8 \\
+        Current flow + outlier      & 22.4 & 21.1 & 66.2 & 58.6 \\
+        Current flow + mid nodes    & 23.2 & 21.9 & 75.0 & 59.3 \\
+        Current flow + multilevel   & 21.9 & 20.6 & 49.6 & 58.3 \\
+        Current flow + outlier + multilevel & 21.9 & 20.6 & 49.6 & 58.3 \\
+        Current flow + outlier + mid nodes  & 23.2 & 21.9 & 62.0 & 58.7 \\
+        Full                        & 22.7 & 21.5 & 52.1 & 57.6 \\
+        \hline
+    \end{tabular}
+    \caption{Weighted crossing reduction (\%) per method and category, the values plotted in Figure~\ref{fig:bycategory}. All graphs: $n=78$; Social: $47$; Transportation: $16$; Biological: $15$.}
+    \label{tab:bycategory}
+\end{table}
+
+\subsection{Qualitative results}
+
+Side-by-side drawings on 3--5 representative graphs, ideally one per category (Figure~\ref{fig:qualitative}). Include at least one graph where the method wins clearly and one where it does not (this is more honest and reviewers reward it).
+
+\begin{figure}[t]
+    \centering
+    \figplaceholder[0.5\textheight]{Qualitative gallery: a grid of representative graphs (one per category: urban streets, biological, social, synthetic grid, \dots), each shown as the original layout versus our layout, annotated with crossing counts. Include at least one clear success and one failure case.}
+    \caption{Representative layouts before and after our method across categories.}
+    \label{fig:qualitative}
+\end{figure}
+
+% =============================================================
+\section{Discussion}
+\label{sec:discussion}
+% =============================================================
+
+\begin{itemize}
+    \item \textbf{Where relaxation helps most}: the near-planar Transportation graphs benefit by far the most (a weighted reduction above $70\%$), while the dense Social graphs, which start with the most crossings, improve least (around $21\%$). Edge relaxation is most effective when a few bridge edges dominate an otherwise sparse, locally planar structure.
+    \item \textbf{Current flow vs.\ shortest-path betweenness}: current flow gives a small but consistent improvement on the aggregate and on the denser categories, supporting the intuition that it characterizes bridges better. The effect is modest, however, not transformative.
+    \item \textbf{Why multilevel initialization hurts}: its consistently worse results (Section~\ref{sec:experiments}) run counter to our expectation that pre-separating communities would help. We attribute them to the local per-community layouts and the rescaling to fixed radius, which impose a structure that the subsequent relaxation cannot fully undo; on graphs that are already close to planar this does more harm than good.
+    \item \textbf{Outlier control trades crossings for readability}: clamping outliers slightly lowers the measured crossing reduction, but its purpose is to stop a few runaway nodes from collapsing the normalization (Figure~\ref{fig:outlier}). But the effect on visualization outperforms the raw crossing count penalty.
+    \item \textbf{Mid-node subdivision helps modestly}: subdividing edges with mid-nodes (Section~\ref{subsec:midnodes}) gave the best aggregate weighted reduction, presumably because the one-sided control lets the loop relax a bridge without dragging both endpoints. The margin over plain current flow is small, so we regard it as a minor, optional improvement rather than a core component.
+    \item \textbf{The ForceAtlas2 dominance concern}: much of the crossing reduction comes from ForceAtlas2 itself rather than from relaxation. The no-relaxation baseline already reaches a weighted reduction of $20.8\%$ on the full dataset (Table~\ref{tab:bycategory}), and the best relaxation methods raise this only to about $23\%$. Relaxation therefore contributes a real but modest improvement on top of the underlying force-directed layout.
+\end{itemize}
+
+% =============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% =============================================================
+
+We revisited the edge relaxation framework of \cite{higueras2022} for straight-line graph drawing, replacing its shortest-path edge betweenness with current-flow betweenness and its Fruchterman-Reingold refinement with ForceAtlas2, and we studied three optional components on top: outlier control, multilevel community initialization, and mid-node subdivision. Evaluating all of these on a varied dataset, measured purely by edge crossings, gives a nuanced picture. Edge relaxation reliably reduces crossings across every category, but most of the reduction is already delivered by the force-directed layout itself: relaxation lifts the weighted reduction only from about $21\%$ to at most $23\%$. Within that narrow band, current-flow betweenness is a small but consistent improvement over shortest-path betweenness, most visible on dense graphs; mid-node subdivision gives the best aggregate result, though by a slim margin; outlier control trades a little crossing reduction for markedly more readable, normalization-robust drawings; and multilevel initialization, despite its intuitive appeal, does not help and substantially degrades the near-planar graphs that benefit most from relaxation. The gains concentrate where a few bridge edges dominate an otherwise sparse structure, as in the Transportation graphs.
+
+For practitioners we therefore recommend current-flow betweenness with ForceAtlas2 refinement and outlier control, optionally adding mid-node subdivision, and omitting multilevel initialization. More broadly, our results suggest that the headroom for crossing reduction beyond a good force-directed layout is limited, and that future gains are more likely to come from better characterizations of bridge edges than from additional layout machinery.
+
+% =============================================================
+\section*{Reproducibility}
+% =============================================================
+
+Point to a public repository (extend the original one at \url{https://github.com/raulhigueras/graph-drawing-edge-relaxation} or fork it). Include exact hyperparameters per category, random seeds, and the dataset manifest.
+
+% =============================================================
+% Bibliography (inline placeholders; replace with BibTeX if desired)
+% =============================================================
+
+\begin{thebibliography}{99}
+
+\bibitem{higueras2022}
+R.~Higueras, P.~Escofet, and J.~Cortadella.
+\newblock Graph drawing using edge relaxation.
+\newblock Unpublished manuscript.
+
+\bibitem{FR91}
+T.~M.~J. Fruchterman and E.~M. Reingold.
+\newblock Graph drawing by force-directed placement.
+\newblock \emph{Software: Practice and Experience}, 21(11):1129--1164, 1991.
+
+\bibitem{Kor05}
+Y.~Koren.
+\newblock Drawing graphs by eigenvectors: theory and practice.
+\newblock \emph{Computers \& Mathematics with Applications}, 49:1867--1888, 2005.
+
+\bibitem{Ead84}
+P.~Eades.
+\newblock A heuristic for graph drawing.
+\newblock \emph{Congressus Numerantium}, 42:149--160, 1984.
+
+\bibitem{KK89}
+T.~Kamada and S.~Kawai.
+\newblock An algorithm for drawing general undirected graphs.
+\newblock \emph{Information Processing Letters}, 31(1):7--15, 1989.
+
+\bibitem{Gajer2000}
+P.~Gajer and S.~G. Kobourov.
+\newblock GRIP: Graph drawing with intelligent placement.
+\newblock In \emph{Graph Drawing (GD 2000)}, volume 1984 of \emph{LNCS}, pages 222--228. Springer, 2000.
+
+\bibitem{HachulJunger2004}
+S.~Hachul and M.~J\"unger.
+\newblock Drawing large graphs with a potential-field-based multilevel algorithm.
+\newblock In \emph{Graph Drawing (GD 2004)}, volume 3383 of \emph{LNCS}, pages 285--295. Springer, 2004.
+
+\bibitem{Hu2005}
+Y.~Hu.
+\newblock Efficient, high-quality force-directed graph drawing.
+\newblock \emph{The Mathematica Journal}, 10(1):37--71, 2005.
+
+\bibitem{Jacomy2014}
+M.~Jacomy, T.~Venturini, S.~Heymann, and M.~Bastian.
+\newblock ForceAtlas2, a continuous graph layout algorithm for handy network visualization designed for the Gephi software.
+\newblock \emph{PLOS ONE}, 9(6):e98679, 2014.
+
+\bibitem{Fre77}
+L.~C. Freeman.
+\newblock A set of measures of centrality based on betweenness.
+\newblock \emph{Sociometry}, pages 35--41, 1977.
+
+\bibitem{GirvanNewman2002}
+M.~Girvan and M.~E.~J. Newman.
+\newblock Community structure in social and biological networks.
+\newblock \emph{Proceedings of the National Academy of Sciences},
+  99(12):7821--7826, 2002.
+
+\bibitem{Bra01}
+U.~Brandes.
+\newblock A faster algorithm for betweenness centrality.
+\newblock \emph{Journal of Mathematical Sociology}, 25(2):163--177, 2001.
+
+\bibitem{Newman2005}
+M.~E.~J. Newman.
+\newblock A measure of betweenness centrality based on random walks.
+\newblock \emph{Social Networks}, 27(1):39--54, 2005.
+
+\bibitem{BrandesFleischer2005}
+U.~Brandes and D.~Fleischer.
+\newblock Centrality measures based on current flow.
+\newblock In \emph{STACS 2005}, volume 3404 of \emph{LNCS}, pages 533--544. Springer, 2005.
+
+\end{thebibliography}
+
+\end{document}

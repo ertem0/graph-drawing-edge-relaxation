@@ -46,6 +46,9 @@ class LayoutParams:
     clamp_outliers: bool = True
     use_multilevel: bool = False
     multilevel_local_iters: int = 100
+    inter_cluster_weight: float = 1.0
+    color_relaxed_edges: bool = True
+    color_nodes: bool = True
     linlog: bool = False
     seed: int = 42
     debug: bool = False
@@ -78,6 +81,17 @@ def _edge_key(edge):
 def _debug(enabled: bool, *args, **kwargs):
     if enabled:
         print(*args, **kwargs)
+
+
+def _normalize_betweenness_mode(method):
+    if method is None:
+        return None
+    return (method or "edge").lower()
+
+
+def _uses_betweenness_weighting(method) -> bool:
+    mode = _normalize_betweenness_mode(method)
+    return mode not in (None, "none", "original")
 
 
 def _log_position_stats(label: str, pos: dict, enabled: bool) -> None:
@@ -235,6 +249,25 @@ def _coarsen_graph(g, communities):
             else:
                 cg.add_edge(cu, cv, weight=1)
     return cg, node_to_comm
+
+
+def _edge_crosses_clusters(g, u, v):
+    """Return True if edge (u, v) connects nodes from different communities."""
+    def _community(n):
+        data = g.nodes[n]
+        if data.get("is_mid"):
+            orig_u, orig_v = data.get("mid_of", (None, None))
+            if orig_u is None:
+                return -1
+            cu = g.nodes[orig_u].get("community", -1)
+            cv = g.nodes[orig_v].get("community", -1)
+            return cu if cu == cv else -2  # -2 signals "straddles clusters"
+        return data.get("community", -1)
+
+    cu, cv = _community(u), _community(v)
+    if cu == -2 or cv == -2:
+        return True
+    return cu != cv
 
 
 def _multilevel_layout(g, layout_sequence, local_iters=100, linlog=False, seed=None):
@@ -434,10 +467,10 @@ def _collapse_mid_nodes(g: nx.Graph) -> nx.Graph:
 
 
 def getLayout(g, params: LayoutParams, frames=None):
-    if params.betweenness is None:
+    mode = _normalize_betweenness_mode(params.betweenness)
+    if mode is None:
         mode = "original"
-    else:
-        mode = (params.betweenness or "edge").lower()
+    use_betweenness_weighting = _uses_betweenness_weighting(params.betweenness)
     debug = params.debug
     _debug(
         debug,
@@ -552,10 +585,28 @@ def getLayout(g, params: LayoutParams, frames=None):
 
     scale = {_edge_key(e): 1.0 for e in g.edges}
     weight = {_edge_key(e): 1.0 for e in g.edges}
+    if params.use_multilevel and params.inter_cluster_weight < 1.0:
+        for e in g.edges():
+            if _edge_crosses_clusters(g, e[0], e[1]):
+                k = _edge_key(e)
+                scale[k] = params.inter_cluster_weight
+                weight[k] = params.inter_cluster_weight
+                g.edges[e]["relax"] = params.inter_cluster_weight
     best_scale = scale.copy()
-    eb_raw = _compute_edge_betweenness(g, mode)
-    eb = {_edge_key(edge): val for edge, val in eb_raw.items()}
-    _debug(debug, f"[layout] betweenness method={mode}")
+    if use_betweenness_weighting:
+        eb_raw = _compute_edge_betweenness(g, mode)
+        eb = {_edge_key(edge): val for edge, val in eb_raw.items()}
+        _debug(debug, f"[layout] betweenness method={mode}")
+    else:
+        eb = None
+        _debug(debug, "[layout] betweenness method=none (static relaxation loop)")
+
+    relax_weight_attr = (
+        "relax"
+        if use_betweenness_weighting
+        or (params.use_multilevel and params.inter_cluster_weight < 1.0)
+        else None
+    )
 
     # Seed best with the initial layout so we keep it if relaxation never improves crossings
     best_cross = init_cross
@@ -565,21 +616,30 @@ def getLayout(g, params: LayoutParams, frames=None):
     best_scale = scale.copy()
 
     for it in range(params.max_it):
-        values = {e: weight[_edge_key(e)] * eb[_edge_key(e)] for e in g.edges}
-        amax = max(values.items(), key=lambda x: x[1])[0]
-        edge_key = _edge_key(amax)
-        prev_scale = scale[edge_key]
-        scale[edge_key] *= params.k_relax
-        weight[edge_key] *= params.k_weight
-        g.edges[amax]["relax"] = scale[edge_key]
-        _debug(
-            debug,
-            f"[layout] it={it} edge={amax} relax={scale[edge_key]:.4f} "
-            f"weight={weight[edge_key]:.4f}",
-        )
+        chosen_edge = None
+        if use_betweenness_weighting:
+            values = {e: weight[_edge_key(e)] * eb[_edge_key(e)] for e in g.edges}
+            chosen_edge = max(values.items(), key=lambda x: x[1])[0]
+            edge_key = _edge_key(chosen_edge)
+            prev_scale = scale[edge_key]
+            scale[edge_key] *= params.k_relax
+            weight[edge_key] *= params.k_weight
+            g.edges[chosen_edge]["relax"] = scale[edge_key]
+            _debug(
+                debug,
+                f"[layout] it={it} edge={chosen_edge} relax={scale[edge_key]:.4f} "
+                f"weight={weight[edge_key]:.4f}",
+            )
+        else:
+            _debug(debug, f"[layout] it={it} rerunning relax seq without edge weighting")
 
         pos = _compute_layout_sequence(
-            g, params.layout_relaxation_sequence, last_pos.copy(), weight_attr="relax", linlog=params.linlog, seed=params.seed
+            g,
+            params.layout_relaxation_sequence,
+            last_pos.copy(),
+            weight_attr=relax_weight_attr,
+            linlog=params.linlog,
+            seed=params.seed,
         )
 
         pos_norm = _normalize_positions(pos, clamp=params.clamp_outliers)
@@ -591,22 +651,27 @@ def getLayout(g, params: LayoutParams, frames=None):
                 it=it,
                 pos=pos_norm,
                 crossings=ncross,
-                chosen_edge=amax,
+                chosen_edge=chosen_edge,
                 graph=g,
                 edge_list=edge_list,
             )
-        if ncross < best_cross:
+        improved = ncross < best_cross
+        if improved:
             best_cross = ncross
             best_cross_it = it
             best_pos = {node: coords.copy() for node, coords in pos.items()}
             best_scale = scale.copy()
             _debug(debug, f"[layout] new best crossings={best_cross} at it={it}")
             _log_position_stats("best_pos_candidate", pos_norm, debug)
-            last_pos = pos
+        if use_betweenness_weighting:
+            if improved:
+                last_pos = pos
+            else:
+                # Undo this relaxation if it didn't improve the best crossings.
+                scale[edge_key] = prev_scale
+                g.edges[chosen_edge]["relax"] = prev_scale
         else:
-            # Undo this relaxation if it didn't improve the best crossings.
-            scale[edge_key] = prev_scale
-            g.edges[amax]["relax"] = prev_scale
+            last_pos = pos
 
         if best_cross_it + params.patience < it:
             _debug(debug, f"[layout] stopping early at it={it}")
@@ -702,6 +767,9 @@ def save_graph_pngs(
     betweenness="edge",
     apply_lloyd=False,
     lloyd_iters=0,
+    color_relaxed_edges=True,
+    color_nodes=True,
+    use_multilevel=False,
 ):
     def _build_title(crossing, label, edge_len, colored):
         lines = [label]
@@ -738,11 +806,55 @@ def save_graph_pngs(
         relax_vals = [draw_graph.edges[e].get("relax", 1.0) for e in edges]
         if relax_vals:
             edge_colors = [
-                "#ff0000" if val != 1.0 else "#999999" for val in relax_vals
+                "#ff0000" if (color_relaxed_edges and val != 1.0) else "#999999"
+                for val in relax_vals
             ]
         else:
             edge_colors = "#999999"
         return edges, edge_colors
+
+    def _draw_stage(ax, stage_suffix, pos, crossing, label, edge_len, colored_flag):
+        ax.set_axis_off()
+        ax.set_aspect("equal", adjustable="box")
+        margin = 0.05
+        if stage_suffix in ("init", "final"):
+            draw_graph = _collapse_mid_nodes(graph)
+            draw_pos = {n: pos[n] for n in draw_graph.nodes() if n in pos}
+        else:
+            draw_graph = graph
+            draw_pos = pos
+        nodes = list(draw_graph.nodes())
+        n_comms = max(
+            (draw_graph.nodes[n].get("community", -1) for n in nodes), default=-1
+        ) + 1
+        if color_nodes and n_comms > 1:
+            cmap = cm.get_cmap("tab10" if n_comms <= 10 else "tab20")
+            node_colors = [
+                "#aaaaaa" if draw_graph.nodes[n].get("is_mid")
+                else cmap(draw_graph.nodes[n].get("community", 0) % cmap.N)
+                for n in nodes
+            ]
+        else:
+            node_colors = [
+                "#d62728" if draw_graph.nodes[n].get("is_mid") else "#1f77b4"
+                for n in nodes
+            ]
+        edges, edge_colors = _edge_colors_for_graph(draw_graph)
+        nx.draw_networkx(
+            draw_graph,
+            pos=draw_pos,
+            nodelist=nodes,
+            edgelist=edges,
+            with_labels=False,
+            node_size=20,
+            node_color=node_colors,
+            width=0.5,
+            edge_color=edge_colors,
+            ax=ax,
+        )
+        ax.set_xlim(-margin, 1 + margin)
+        ax.set_ylim(-margin, 1 + margin)
+        ax.set_title(_build_title(crossing, label, edge_len, colored_flag), fontsize=9)
 
     def render_composite(colored_flag, suffix):
         filename = Path(output_dir) / f"{base_name}_stages{suffix}.png"
@@ -752,50 +864,7 @@ def save_graph_pngs(
         if n_states == 1:
             axes = np.asarray([axes])
         for idx, (stage_suffix, pos, crossing, label, edge_len) in enumerate(states):
-            ax = axes[idx]
-            ax.set_axis_off()
-            ax.set_aspect("equal", adjustable="box")
-            margin = 0.05
-            if stage_suffix in ("init", "final"):
-                draw_graph = _collapse_mid_nodes(graph)
-                draw_pos = {n: pos[n] for n in draw_graph.nodes() if n in pos}
-            else:
-                draw_graph = graph
-                draw_pos = pos
-            nodes = list(draw_graph.nodes())
-            n_comms = max(
-                (draw_graph.nodes[n].get("community", -1) for n in nodes), default=-1
-            ) + 1
-            if n_comms > 1:
-                cmap = cm.get_cmap("tab10" if n_comms <= 10 else "tab20")
-                node_colors = [
-                    "#aaaaaa" if draw_graph.nodes[n].get("is_mid")
-                    else cmap(draw_graph.nodes[n].get("community", 0) % cmap.N)
-                    for n in nodes
-                ]
-            else:
-                node_colors = [
-                    "#d62728" if draw_graph.nodes[n].get("is_mid") else "#1f77b4"
-                    for n in nodes
-                ]
-            edges, edge_colors = _edge_colors_for_graph(draw_graph)
-            nx.draw_networkx(
-                draw_graph,
-                pos=draw_pos,
-                nodelist=nodes,
-                edgelist=edges,
-                with_labels=False,
-                node_size=20,
-                node_color=node_colors,
-                width=0.5,
-                edge_color=edge_colors,
-                ax=ax,
-            )
-            ax.set_xlim(-margin, 1 + margin)
-            ax.set_ylim(-margin, 1 + margin)
-            ax.set_title(
-                _build_title(crossing, label, edge_len, colored_flag), fontsize=9
-            )
+            _draw_stage(axes[idx], stage_suffix, pos, crossing, label, edge_len, colored_flag)
         fig.suptitle(
             f"Graph {graph_id}\n" f"k_r={k_r} k_w={k_w}",
             fontsize=12,
@@ -804,7 +873,103 @@ def save_graph_pngs(
         fig.savefig(filename, dpi=200)
         plt.close(fig)
 
+    def render_single_stage(stage, name, colored_flag, suffix):
+        if stage is None:
+            return
+        stage_suffix, pos, crossing, label, edge_len = stage
+        filename = Path(output_dir) / f"{base_name}_{name}{suffix}.png"
+        filename.parent.mkdir(parents=True, exist_ok=True)
+        fig, ax = plt.subplots(1, 1, figsize=(6, 6))
+        _draw_stage(ax, stage_suffix, pos, crossing, "", None, colored_flag)
+        ax.set_title(f"crossings: {crossing}" if crossing is not None else "", fontsize=10)
+        fig.tight_layout()
+        fig.savefig(filename, dpi=200)
+        plt.close(fig)
+
+    def render_grouped_clusters(stage, suffix):
+        if stage is None or not use_multilevel:
+            return
+
+        stage_suffix, pos, _, _, _ = stage
+        if stage_suffix not in ("init", "final"):
+            return
+
+        draw_graph = _collapse_mid_nodes(graph)
+        draw_pos = {n: pos[n] for n in draw_graph.nodes() if n in pos}
+        if not draw_pos:
+            return
+
+        communities = {}
+        for node in draw_graph.nodes():
+            community = draw_graph.nodes[node].get("community", -1)
+            if community < 0:
+                continue
+            communities.setdefault(community, []).append(node)
+
+        if len(communities) <= 1:
+            return
+
+        grouped_graph = nx.Graph()
+        for community, nodes in communities.items():
+            centroid = np.asarray([draw_pos[n] for n in nodes], dtype=float).mean(axis=0)
+            grouped_graph.add_node(
+                community,
+                size=len(nodes),
+                pos=centroid,
+            )
+
+        for u, v in draw_graph.edges():
+            cu = draw_graph.nodes[u].get("community", -1)
+            cv = draw_graph.nodes[v].get("community", -1)
+            if cu < 0 or cv < 0 or cu == cv:
+                continue
+            if grouped_graph.has_edge(cu, cv):
+                grouped_graph[cu][cv]["weight"] += 1
+            else:
+                grouped_graph.add_edge(cu, cv, weight=1)
+
+        grouped_pos = {
+            node: grouped_graph.nodes[node]["pos"] for node in grouped_graph.nodes()
+        }
+        cmap = cm.get_cmap(
+            "tab10" if grouped_graph.number_of_nodes() <= 10 else "tab20"
+        )
+        node_colors = [cmap(node % cmap.N) for node in grouped_graph.nodes()]
+        node_sizes = [
+            220 + 35 * grouped_graph.nodes[node]["size"] for node in grouped_graph.nodes()
+        ]
+        edge_widths = [
+            0.75 + 0.3 * grouped_graph.edges[edge].get("weight", 1)
+            for edge in grouped_graph.edges()
+        ]
+
+        filename = Path(output_dir) / f"{base_name}_grouped_clusters{suffix}.png"
+        filename.parent.mkdir(parents=True, exist_ok=True)
+        fig, ax = plt.subplots(1, 1, figsize=(6, 6))
+        ax.set_axis_off()
+        ax.set_aspect("equal", adjustable="box")
+        nx.draw_networkx(
+            grouped_graph,
+            pos=grouped_pos,
+            with_labels=False,
+            node_size=node_sizes,
+            node_color=node_colors,
+            edge_color="#999999",
+            width=edge_widths,
+            ax=ax,
+        )
+        ax.set_title("Grouped clusters", fontsize=10)
+        fig.tight_layout()
+        fig.savefig(filename, dpi=200)
+        plt.close(fig)
+
+    initial_stage = next((stage for stage in states if stage[0] == "init"), None)
+    final_stage = next((stage for stage in reversed(states) if stage[0] == "final"), None)
+
     render_composite(True, "_colored")
+    render_single_stage(initial_stage, "initial", True, "_colored")
+    render_single_stage(final_stage, "final", True, "_colored")
+    render_grouped_clusters(initial_stage, "_colored")
     # render_composite("#999999", False, "")
 
 
@@ -816,6 +981,7 @@ def save_graph_animation(
     k_r,
     k_w,
     fps=10,
+    color_relaxed_edges=True,
 ):
     if not frames:
         return
@@ -840,6 +1006,8 @@ def save_graph_animation(
     def _edge_colors(relax_vals):
         if not relax_vals:
             return "#999999"
+        if not color_relaxed_edges:
+            return ["#999999"] * len(relax_vals)
         relaxed_vals = [val for val in relax_vals if not np.isclose(val, 1.0)]
         if not relaxed_vals:
             return ["#999999"] * len(relax_vals)
@@ -993,6 +1161,9 @@ def evaluateResults(task: TaskSpec):
         layout.betweenness,
         layout.apply_lloyd,
         layout.lloyd_iters,
+        color_relaxed_edges=layout.color_relaxed_edges,
+        color_nodes=layout.color_nodes,
+        use_multilevel=layout.use_multilevel,
     )
     if layout.animate:
         save_graph_animation(
@@ -1003,6 +1174,7 @@ def evaluateResults(task: TaskSpec):
             layout.k_relax if layout.use_relaxation else None,
             layout.k_weight if layout.use_relaxation else None,
             fps=layout.animation_fps,
+            color_relaxed_edges=layout.color_relaxed_edges,
         )
 
     res_k_relax = layout.k_relax if layout.use_relaxation else None
@@ -1055,8 +1227,16 @@ def _build_param_grid(
     animation_fps=10,
     animation_every=1,
 ):
-    k_relax_values = params["k_relax"] if use_relaxation else params["k_relax"][:1]
-    k_weight_values = params["k_weight"] if use_relaxation else params["k_weight"][:1]
+    betweenness_mode_lower = _normalize_betweenness_mode(betweenness_mode) or ""
+    use_weighted_relaxation = (
+        use_relaxation and _uses_betweenness_weighting(betweenness_mode)
+    )
+    k_relax_values = (
+        params["k_relax"] if use_weighted_relaxation else params["k_relax"][:1]
+    )
+    k_weight_values = (
+        params["k_weight"] if use_weighted_relaxation else params["k_weight"][:1]
+    )
     debug = params.get("debug", False)
     layout_seq = params.get("layout_sequence") or layout_sequence
     relax_seq = (
@@ -1065,9 +1245,6 @@ def _build_param_grid(
     apply_lloyd = params.get("apply_lloyd", True)
     lloyd_iters = params.get("lloyd_iters", 1)
     betweenness_disabled = betweenness_mode is None
-    betweenness_mode_lower = (
-        betweenness_mode.lower() if isinstance(betweenness_mode, str) else ""
-    )
     if isinstance(layout_seq, str):
         layout_seq = [layout_seq]
     if isinstance(relax_seq, str):
@@ -1100,6 +1277,9 @@ def _build_param_grid(
             clamp_outliers=params.get("clamp_outliers", True),
             use_multilevel=params.get("use_multilevel", False),
             multilevel_local_iters=params.get("multilevel_local_iters", 100),
+            inter_cluster_weight=params.get("inter_cluster_weight", 1.0),
+            color_relaxed_edges=params.get("color_relaxed_edges", True),
+            color_nodes=params.get("color_nodes", True),
             linlog=params.get("linlog", False),
             seed=params.get("seed", 42),
             debug=debug,

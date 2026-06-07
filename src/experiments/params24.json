@@ -1,0 +1,26 @@
+{
+    "dataset_src": "data/processed/graph_ds-skewed",
+    "k_relax": [0.2],
+    "k_weight": [0.2],
+    "patience": 20,
+    "max_it": 100,
+    "layout_sequence": ["spectral","force_atlas2"],
+    "layout_relaxation_sequence": ["force_atlas2"],
+    "betweenness": "current_flow",
+    "debug": false,
+    "apply_lloyd": false,
+    "lloyd_iters": 10,
+    "animation": false,
+    "animation_fps": 1,
+    "animation_every": 1,
+
+    "seed": 43,
+    "use_mid_nodes": false,
+    "clamp_outliers": true,
+    "use_multilevel": true,
+    "multilevel_local_iters": 10,
+    "inter_cluster_weight": 0.1,
+    "color_relaxed_edges": false,
+    "linlog": false,
+    "color_nodes": false
+}
